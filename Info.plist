@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>Presswrite</string>
+	<key>CFBundleExecutable</key>
+	<string>Presswrite</string>
+	<key>CFBundleIconFile</key>
+	<string>Presswrite</string>
+	<key>CFBundleIdentifier</key>
+	<string>local.presswrite.dictation</string>
+	<key>CFBundleName</key>
+	<string>Presswrite</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.6.8</string>
+	<key>CFBundleVersion</key>
+	<string>15</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Presswrite records your voice while you hold the dictation shortcut. Speech is transcribed on this Mac.</string>
+</dict>
+</plist>
