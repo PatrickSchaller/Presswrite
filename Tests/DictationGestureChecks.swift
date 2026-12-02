@@ -37,6 +37,25 @@ struct DictationGestureChecks {
         gesture.reset()
         precondition(gesture.press(at: 80.2) == .start)
         precondition(gesture.release(at: 81) == .finish)
-        print("Passed hold, single-tap discard, double-tap, stop, and cancellation checks")
+        precondition(gesture.press(from: .keyboard, at: 90) == .start)
+        precondition(gesture.press(from: .mouse, at: 90.15) == .none)
+        precondition(gesture.release(from: .mouse, at: 90.6) == .none)
+        precondition(gesture.release(from: .keyboard, at: 90.7) == .finish)
+
+        precondition(gesture.press(from: .keyboard, at: 100) == .start)
+        precondition(gesture.release(from: .keyboard, at: 100.05) == .discard)
+        precondition(gesture.press(from: .mouse, at: 100.1) == .start)
+        precondition(gesture.release(from: .mouse, at: 100.15) == .discard)
+        precondition(gesture.press(from: .mouse, at: 100.2) == .start)
+        precondition(gesture.release(from: .mouse, at: 100.25) == .keepListening)
+        precondition(gesture.press(from: .keyboard, at: 101.0) == .finish)
+
+        precondition(gesture.press(from: .mouse, at: 102) == .start)
+        precondition(!gesture.interruptHold(from: .keyboard))
+        precondition(gesture.release(from: .mouse, at: 103) == .finish)
+        precondition(gesture.press(from: .keyboard, at: 104) == .start)
+        precondition(gesture.interruptHold(from: .keyboard))
+        precondition(gesture.release(from: .keyboard, at: 105) == .none)
+        print("Passed hold, quick taps, independent keyboard and mouse gestures, stop, and cancellation checks")
     }
 }

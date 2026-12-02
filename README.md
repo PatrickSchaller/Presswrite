@@ -8,29 +8,28 @@ Hold **Control–Shift–Space** by default, speak when **Listening** appears, a
 2. Open **Presswrite** from Applications. Allow Microphone access, then choose **Enable Accessibility for Auto-Insert…** from the menu-bar icon. Enable the copy in Applications in System Settings → Privacy & Security → Accessibility.
 3. Click a text field. Hold the shortcut shown in the Presswrite menu, speak when **Listening** appears, then release.
 
-Choose **Dictation Shortcut…** → **Record Shortcut** from the Presswrite menu to set a key or combination. Choose **Save** to apply it immediately or **Use Default** to restore Control–Shift–Space. Presswrite saves your choice across launches.
+Choose **Keyboard Shortcut…** → **Record Shortcut** from the Presswrite menu to set a key or combination. Choose **Save** to apply it immediately or **Use Default** to restore Control–Shift–Space. Use **About Presswrite…** for the version, GitHub repository, and third-party notices.
 
-To use a mouse, click its middle or side button over the picker while **Record Shortcut** is active, then choose **Save**. Presswrite reserves the selected button for dictation. Mouse shortcuts need Accessibility, and macOS may also ask for Input Monitoring. The same hold and double-tap gestures work with the mouse. A lone quick tap is discarded before transcription. The listening waveform grows with microphone volume and settles when you stop speaking.
+Choose **Mouse Shortcut…** → **Record Shortcut**, click a mouse button over the picker, then choose **Save**. A left or right click requires a modifier such as Shift or Option. Middle and side buttons can be used on their own. Presswrite saves the keyboard and mouse bindings independently, and both stay active. Use **Disable Mouse Shortcut** to clear the mouse binding. Mouse shortcuts need Accessibility, and macOS may also ask for Input Monitoring. Each binding supports hold and double-tap. Use either one to stop a hands-free recording. A lone quick tap is discarded before transcription.
 
-Choose **Use Caps Lock** in the same picker to use the physical Caps Lock key. If prompted, enable Presswrite under **Privacy & Security → Input Monitoring**, reopen the app if macOS asks, and select Caps Lock again. In this mode Presswrite listens for Caps Lock only. If you want to dedicate the key to dictation, set the Caps Lock modifier to **No Action** for your keyboard in macOS. [Apple’s modifier key settings](https://support.apple.com/guide/mac-help/change-the-behavior-of-the-modifier-keys-mchlp1011/mac)
+Choose **Use Fn / Globe** or **Use Caps Lock** in the keyboard picker, or press and release another modifier to record it on its own. These bindings need Input Monitoring. If prompted, enable Presswrite under **Privacy & Security → Input Monitoring**, reopen it if macOS asks, and select the key again. If Fn opens another macOS feature, set **Press Fn/Globe key to → Do Nothing** in Keyboard settings. For Caps Lock, use **No Action** in Modifier Keys to dedicate it to dictation. [Apple’s Keyboard settings](https://support.apple.com/guide/mac-help/keyboard-settings-kbdm162/mac) · [Apple’s modifier key settings](https://support.apple.com/guide/mac-help/change-the-behavior-of-the-modifier-keys-mchlp1011/mac)
 
 Updates use the same Applications location. If macOS asks again after an ad-hoc rebuild, remove the obsolete Accessibility entry and enable the installed copy. Apple’s distribution path uses a Developer ID signature and notarization. [Apple macOS distribution guide](https://developer.apple.com/macos/distribution/)
 
-The app records up to three minutes per dictation in either mode. Presswrite inserts directly when the field accepts selected text. In Codex, Presswrite uses the editor’s Paste menu command and falls back to the paste shortcut if the command is unavailable. For other custom editors it sends a paste shortcut to the original process. When an editor exposes only a window, automatic paste requires the same window to stay focused. Keep the cursor in place through transcription. If Accessibility is off or Presswrite detects a focus change, it copies the transcript and explains why. Use **⌘V** in the intended field. Secure input pauses automatic insertion. The waveform menu shows elapsed time from stopping to the insertion or copy attempt. Presswrite retains the most recent transcript in memory for manual copying. Microphone audio is buffered in memory for recognition.
+The app records up to three minutes per dictation in either mode. Presswrite uses the focused editor’s ordinary Paste command and can send its paste shortcut as a fallback. It shows **Inserted** when it can read the inserted text and caret back from the editor. Otherwise, check the editor before using **⌘V**. When an editor exposes only a window, automatic paste requires the same window to stay focused. Keep the cursor in place through transcription. If Accessibility is off or Presswrite detects a focus change, it copies the transcript and explains why. Secure input pauses automatic insertion. The waveform menu shows elapsed time from stopping to the insertion or copy attempt. Microphone audio is buffered in memory for recognition.
 
 ## Speech and cleanup
 
 | Menu setting | What it changes |
 | --- | --- |
 | Default | Quantized Whisper base.en recognizes English and supplies punctuation. Light cleanup removes hesitation sounds and handles explicit weekday corrections such as “Tuesday. Actually, make that Thursday.” |
-| Use Larger Speech Model | Switches to the bundled small.en model. This increases compute time and can improve word recognition, depending on the speaker and vocabulary. |
 | Work Vocabulary… | Edit comma-separated spellings and exact corrections. Write `heard -> correct` for a recurring mistake. The preferred spelling doubles as a Whisper hint. An empty field disables this vocabulary. |
 | Natural Speech Cleanup (Local) | On by default. Runs a dedicated offline transcript editor when light cleanup leaves a correction cue or repeated words. It checks edits against the recognized words and falls back to light cleanup when the edit fails those checks or the model times out. |
 | Apple Intelligence Cleanup | On supported Macs with Apple Intelligence ready, an optional on-device editing pass handles broader spoken corrections and punctuation. Review edits to names, numbers, and negations. When the model is unavailable or a request fails, light cleanup supplies the output. |
 
-The app starts with the faster speech model and light cleanup. Presswrite begins loading the selected model during recording, reuses it between dictations, and shortens the encoder window for phrases up to 20 seconds on both models. Neither speech model uses text from your other apps as a recognition prompt. Insertion may read one character on each side of the selection to add spacing.
+Presswrite uses Whisper Base for live dictation. It preloads the model, reuses it between dictations, and shortens the encoder window for phrases up to 20 seconds. The speech model uses the work vocabulary as its recognition prompt. Insertion may read one character on each side of the selection to add spacing.
 
-**Copy Last Raw Transcript** copies the latest recognition result before light or model-based cleanup. The app keeps it in memory for the session. Use `--transcribe-raw` on WAV files for the recognition output or `--transcribe-light` for the output without the second model. There are no cloud endpoints in this build.
+Use `--transcribe-raw` on WAV files for the recognition output or `--transcribe-light` for the output before the cleanup model. There are no cloud endpoints in this build.
 
 ## Build and evaluate
 
@@ -43,20 +42,26 @@ Use macOS 14 or newer and current Xcode Command Line Tools. The optional Apple I
 ./scripts/package.sh dist/Presswrite.app
 ```
 
-To compare both models on three synthetic work phrases and silence, run the following on a Mac with the Samantha and Daniel system voices. The script prints the edited transcript, word-level edit count against an intended output, clip duration and cold process time. It ignores punctuation and capitalization when scoring and includes model load in the timing. For a public human speech sample, pass the path to whisper.cpp’s samples/jfk.wav with `--jfk`.
+To evaluate Base on three synthetic work phrases and silence, run the following on a Mac with the Samantha and Daniel system voices. The script also tests Small when its model file is available from the local voice comparison. The script prints the edited transcript, word-level edit count against an intended output, clip duration and cold process time. It ignores punctuation and capitalization when scoring and includes model load in the timing. For a public human speech sample, pass the path to whisper.cpp’s samples/jfk.wav with `--jfk`.
 
 ```sh
 python3 scripts/evaluate.py
 ```
 
-To transcribe your own mono 16 kHz WAV without using the microphone or touching the clipboard, run either model from the bundle.
+To transcribe your own mono 16 kHz WAV, use the bundled Base model. After the offline voice test has downloaded Small, you can also point the command at that local file.
 
 ```sh
 dist/Presswrite.app/Contents/MacOS/Presswrite --transcribe recording.wav base
-dist/Presswrite.app/Contents/MacOS/Presswrite --transcribe recording.wav small
+PRESSWRITE_SMALL_MODEL=.build/deps/small.en.bin dist/Presswrite.app/Contents/MacOS/Presswrite --transcribe recording.wav small
 ```
 
 For a meaningful personal comparison, try the same sentences in Presswrite and Wispr Flow using your usual microphone. Include a colleague’s name, a technical term, a negation, and a change of mind. Count meaning-changing mistakes and time from release to usable text.
+
+### Local voice comparison
+
+After building Presswrite once, run `bash scripts/voice-bench/start.sh` and open [the local recorder](http://127.0.0.1:8765/) in Chrome. Allow microphone access, choose or type the words you plan to say, and use **Record** followed by **Stop and compare**. The recorder feeds the same PCM clip to Base, Small, and the English Parakeet TDT 0.6B v2 model. The results show raw text, word errors, and the per-model time with weights already loaded. A result’s time excludes the other models’ decoding and any clipboard operation. **Save WAV** and **Save results** are optional.
+
+The benchmark listens only on `127.0.0.1`. It downloads model files during setup and performs recognition on the Mac. Use [the local Chrome paste test](http://127.0.0.1:8765/paste-test) to check the macOS app’s insert behavior against an empty rich-text field. [Parakeet model and runtime](https://k2-fsa.github.io/sherpa/onnx/pretrained_models/offline-transducer/nemo-transducer-models.html)
 
 ## Version 0.6.2
 

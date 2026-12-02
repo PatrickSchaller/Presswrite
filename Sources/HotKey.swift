@@ -4,34 +4,50 @@ final class HotKey {
     private var handler: EventHandlerRef?
     private var talk: (reference: EventHotKeyRef, id: UInt32)?
     private var capsLock: CapsLockMonitor?
+    private var modifierKey: ModifierShortcutMonitor?
     private var mouse: MouseShortcutMonitor?
-    private var talkDown = false
+    private var down: Set<DictationGesture.Source> = []
     // IDs 1 through 16 are reserved for Escape with each subset of the four modifiers.
     private var nextTalkID: UInt32 = 17
     private var cancelKeys: [UInt32: EventHotKeyRef] = [:]
     private let signature: OSType = 0x50725772 // PrWr
-    private(set) var active: DictationShortcut?
-    var pressed: ((Double) -> Void)?
-    var released: ((Double) -> Void)?
+    private(set) var keyboardBinding: DictationShortcut?
+    private(set) var mouseBinding: DictationShortcut?
+    var active: [DictationShortcut] { [keyboardBinding, mouseBinding].compactMap { $0 } }
+    var pressed: ((DictationGesture.Source, Double) -> Void)?
+    var released: ((DictationGesture.Source, Double) -> Void)?
     var cancelled: (() -> Void)?
+    var keyboardHoldInterrupted: (() -> Void)?
 
     func register(_ shortcut: DictationShortcut) -> Bool {
         guard handler != nil || installHandler() else { return false }
-        if active?.trigger == shortcut.trigger { active = shortcut; return true }
-        if case .mouse(let button) = shortcut.trigger {
-            guard let monitor = MouseShortcutMonitor(button: button, changed: { [weak self] down, time in
-                self?.talkChanged(down, at: time)
+        if case .mouse(let button, let modifiers) = shortcut.trigger {
+            if mouseBinding == shortcut { return true }
+            guard let monitor = MouseShortcutMonitor(button: button, modifiers: modifiers, changed: { [weak self] down, time in
+                self?.talkChanged(down, source: .mouse, at: time)
             }) else { return false }
-            clearShortcut()
+            clearMouse()
             mouse = monitor
-            active = shortcut
+            mouseBinding = shortcut
             return true
         }
+        if keyboardBinding?.trigger == shortcut.trigger { keyboardBinding = shortcut; return true }
         if shortcut.isCapsLock {
-            guard let monitor = CapsLockMonitor(changed: { [weak self] down, time in self?.talkChanged(down, at: time) }) else { return false }
-            clearShortcut()
+            guard let monitor = CapsLockMonitor(changed: { [weak self] down, time in
+                self?.talkChanged(down, source: .keyboard, at: time)
+            }) else { return false }
+            clearKeyboard()
             capsLock = monitor
-            active = shortcut
+            keyboardBinding = shortcut
+            return true
+        }
+        if let code = shortcut.standaloneModifier {
+            guard let monitor = ModifierShortcutMonitor(code: code, changed: { [weak self] down, time in
+                self?.talkChanged(down, source: .keyboard, at: time)
+            }, interrupted: { [weak self] in self?.keyboardHoldInterrupted?() }) else { return false }
+            clearKeyboard()
+            modifierKey = monitor
+            keyboardBinding = shortcut
             return true
         }
         guard case .key(let keyCode, let modifiers) = shortcut.trigger else { return false }
@@ -39,19 +55,26 @@ final class HotKey {
         // Reserve the new shortcut before giving up the existing one.
         guard let reference = register(keyCode: keyCode, modifiers: modifiers, id: id,
                                        options: UInt32(kEventHotKeyExclusive)) else { return false }
-        clearShortcut()
+        clearKeyboard()
         talk = (reference, id)
-        active = shortcut
+        keyboardBinding = shortcut
         nextTalkID += 1
         return true
     }
 
-    private func clearShortcut() {
+    private func clearKeyboard() {
         if let talk { UnregisterEventHotKey(talk.reference) }
         talk = nil
         capsLock = nil
+        modifierKey = nil
+        keyboardBinding = nil
+        down.remove(.keyboard)
+    }
+
+    func clearMouse() {
         mouse = nil
-        talkDown = false
+        mouseBinding = nil
+        down.remove(.mouse)
     }
 
     private func installHandler() -> Bool {
@@ -67,7 +90,7 @@ final class HotKey {
             guard id.signature == key.signature else { return OSStatus(eventNotHandledErr) }
             let down = GetEventKind(event) == UInt32(kEventHotKeyPressed)
             if id.id == key.talk?.id {
-                key.talkChanged(down, at: GetEventTime(event))
+                key.talkChanged(down, source: .keyboard, at: GetEventTime(event))
             } else if down, key.cancelKeys[id.id] != nil {
                 key.cancelled?()
             }
@@ -76,10 +99,12 @@ final class HotKey {
         return status == noErr
     }
 
-    private func talkChanged(_ down: Bool, at time: Double) {
-        guard talkDown != down else { return }
-        talkDown = down
-        if down { pressed?(time) } else { released?(time) }
+    private func talkChanged(_ pressed: Bool, source: DictationGesture.Source, at time: Double) {
+        if pressed {
+            if down.insert(source).inserted { self.pressed?(source, time) }
+        } else if down.remove(source) != nil {
+            released?(source, time)
+        }
     }
 
     private func register(keyCode: UInt32, modifiers: UInt32, id: UInt32, options: UInt32 = 0) -> EventHotKeyRef? {
@@ -92,7 +117,8 @@ final class HotKey {
     func listenForCancel(_ listen: Bool) {
         for key in cancelKeys.values { UnregisterEventHotKey(key) }
         cancelKeys.removeAll()
-        guard listen, let modifiers = active?.modifiers else { return }
+        guard listen else { return }
+        let modifiers = active.reduce(UInt32(0)) { $0 | $1.modifiers }
         // Escape can cancel while any subset of the dictation modifiers is still held.
         var flags: UInt32 = 0
         var id: UInt32 = 1
@@ -107,7 +133,8 @@ final class HotKey {
 
     deinit {
         listenForCancel(false)
-        clearShortcut()
+        clearKeyboard()
+        clearMouse()
         if let handler { RemoveEventHandler(handler) }
     }
 }

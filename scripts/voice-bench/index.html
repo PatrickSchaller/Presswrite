@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Presswrite Voice Test</title>
+  <script src="/compare.js" defer></script>
+  <style>
+    :root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; background: #111823; color: #edf4ff; }
+    main { max-width: 52rem; margin: 3.5rem auto; padding: 0 1.2rem; }
+    h1 { font-size: 2rem; margin: 0 0 .3rem; }
+    p { margin: .4rem 0 1rem; }
+    .muted { color: #b8c7da; }
+    .panel { background: #192332; border: 1px solid #34465d; border-radius: 1rem; padding: 1rem; margin: 1rem 0; }
+    label { display: block; font-weight: 600; margin: .4rem 0; }
+    select, textarea, button { font: inherit; }
+    select, textarea { box-sizing: border-box; color: inherit; background: #111823; border: 1px solid #4b617a; border-radius: .45rem; padding: .5rem .65rem; }
+    textarea { width: 100%; min-height: 5rem; resize: vertical; }
+    button { border: 1px solid #4b617a; background: #23334a; border-radius: .5rem; padding: .45rem .8rem; color: inherit; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: default; }
+    #record { color: #061d28; background: #7be1ff; border-color: #7be1ff; font-weight: 700; }
+    .actions { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: .75rem; }
+    #status { min-height: 1.5rem; margin: .75rem 0 0; }
+    #results { display: grid; gap: .65rem; }
+    article { margin: 0; }
+    h2 { font-size: 1rem; margin: 0 0 .25rem; }
+    output { display: block; white-space: pre-wrap; }
+    a { color: #7be1ff; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Presswrite Voice Test</h1>
+  <p class="muted">Record once and compare Base, Small, and Parakeet on the same audio. The test runs on this Mac.</p>
+  <section class="panel">
+    <label for="phrase">Phrase</label>
+    <select id="phrase">
+      <option value="hosting">Technical term and pause</option>
+      <option value="negative">Genuine negation</option>
+      <option value="name">Product name</option>
+      <option value="correction">Spoken correction</option>
+      <option value="custom">My own phrase</option>
+    </select>
+    <label for="reference">Words you’ll say</label>
+    <textarea id="reference" spellcheck="false"></textarea>
+    <div class="actions">
+      <button type="button" id="record">Record</button>
+      <button type="button" id="save" disabled>Save WAV</button>
+      <button type="button" id="report" disabled>Save results</button>
+    </div>
+    <p id="status" role="status"></p>
+  </section>
+  <div id="results" aria-live="polite"></div>
+  <p class="muted">Word errors ignore case and punctuation. Decode time is per loaded model and excludes the clipboard. Results show raw recognition.</p>
+  <p><a href="/paste-test">Open the Chrome paste test</a></p>
+</main>
+</body>
+</html>

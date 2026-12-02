@@ -14,11 +14,9 @@ final class PresswriteApp: NSObject, NSApplicationDelegate {
     private let menu = NSMenu()
     private let message = NSMenuItem()
     private let shortcutHint = NSMenuItem()
-    private let shortcutItem = NSMenuItem()
-    private let copyItem = NSMenuItem()
-    private let copyRawItem = NSMenuItem()
+    private let keyboardShortcutItem = NSMenuItem()
+    private let mouseShortcutItem = NSMenuItem()
     private let naturalItem = NSMenuItem()
-    private let modelItem = NSMenuItem()
     private let accessibilityItem = NSMenuItem()
     private let polishItem = NSMenuItem()
     private var releaseTime: TimeInterval?
@@ -27,10 +25,8 @@ final class PresswriteApp: NSObject, NSApplicationDelegate {
     private var recordLimit: DispatchWorkItem?
     private var destination: Destination?
     private var job: InferenceJob?
-    private var lastText = ""
-    private var lastRaw = ""
     private var askingForMic = false
-    private var dictationShortcut = DictationShortcut.load()
+    private var dictationBindings = DictationBindings.load()
     private var shortcutPicker: ShortcutPicker?
     private var gesture = DictationGesture()
     private var naturalCleanupEnabled: Bool { !UserDefaults.standard.bool(forKey: "disableNaturalCleanup") }
@@ -48,16 +44,11 @@ final class PresswriteApp: NSObject, NSApplicationDelegate {
         menu.addItem(message)
         configure(shortcutHint, nil)
         shortcutHint.isEnabled = false
-        shortcutItem.title = "Dictation Shortcut…"
-        configure(shortcutItem, #selector(editShortcut))
+        keyboardShortcutItem.title = "Keyboard Shortcut…"
+        configure(keyboardShortcutItem, #selector(editKeyboardShortcut))
+        mouseShortcutItem.title = "Mouse Shortcut…"
+        configure(mouseShortcutItem, #selector(editMouseShortcut))
         menu.addItem(.separator())
-        copyItem.title = "Copy Last Dictation"
-        configure(copyItem, #selector(copyLast))
-        copyItem.isEnabled = false
-        copyRawItem.title = "Copy Last Raw Transcript"
-        configure(copyRawItem, #selector(copyRaw))
-        copyRawItem.isEnabled = false
-        configure(modelItem, #selector(toggleModel))
         item("Work Vocabulary…", #selector(editVocabulary))
         configure(naturalItem, #selector(toggleNaturalCleanup))
         configure(polishItem, #selector(togglePolish))
@@ -65,16 +56,22 @@ final class PresswriteApp: NSObject, NSApplicationDelegate {
         configure(accessibilityItem, #selector(accessibility))
         item("Microphone Access…", #selector(microphone))
         menu.addItem(.separator())
+        item("About Presswrite…", #selector(about))
         item("Quit Presswrite", #selector(quit))
-        shortcuts.pressed = { [weak self] time in self?.shortcutPressed(at: time) }
-        shortcuts.released = { [weak self] time in self?.shortcutReleased(at: time) }
+        shortcuts.pressed = { [weak self] source, time in self?.shortcutPressed(from: source, at: time) }
+        shortcuts.released = { [weak self] source, time in self?.shortcutReleased(from: source, at: time) }
         shortcuts.cancelled = { [weak self] in self?.cancel() }
-        if !shortcuts.register(dictationShortcut), dictationShortcut.isCapsLock || dictationShortcut.usesMouse {
+        shortcuts.keyboardHoldInterrupted = { [weak self] in
+            guard let self, self.gesture.interruptHold(from: .keyboard) else { return }
+            self.discardShortcutTake()
+        }
+        if !shortcuts.register(dictationBindings.keyboard), dictationBindings.keyboard.needsKeyMonitoring {
             _ = shortcuts.register(.standard)
         }
+        if let mouse = dictationBindings.mouse { _ = shortcuts.register(mouse) }
         updateShortcutHint()
-        if shortcuts.active != nil { prewarmSpeechModel() }
-        if !UserDefaults.standard.bool(forKey: "introduced"), let active = shortcuts.active {
+        if !shortcuts.active.isEmpty { prewarmSpeechModel() }
+        if !UserDefaults.standard.bool(forKey: "introduced"), let active = shortcuts.active.first {
             let alert = NSAlert()
             alert.messageText = "Dictate with Presswrite"
             alert.informativeText = "Click where you want to write. Hold \(active.label) to talk and release to stop. Double-tap to keep recording, then tap again to stop. Escape discards a dictation.\n\nEnable your microphone to record. Grant Accessibility from the waveform menu to insert text automatically."
@@ -99,27 +96,30 @@ final class PresswriteApp: NSObject, NSApplicationDelegate {
     }
 
     private func updateShortcutHint() {
-        shortcutHint.title = shortcuts.active.map { "Hold \($0.label) to dictate" }
-            ?? "\(dictationShortcut.label) is unavailable"
-        if dictationShortcut.trigger != shortcuts.active?.trigger, dictationShortcut.isCapsLock || dictationShortcut.usesMouse {
-            message.title = "\(dictationShortcut.label) is unavailable · check permissions"
+        let active = shortcuts.active.map(\.label).joined(separator: " or ")
+        shortcutHint.title = active.isEmpty ? "Choose a dictation shortcut" : "Hold \(active) to dictate"
+        if dictationBindings.keyboard.trigger != shortcuts.keyboardBinding?.trigger {
+            message.title = "\(dictationBindings.keyboard.label) is unavailable"
+        } else if let mouse = dictationBindings.mouse, mouse.trigger != shortcuts.mouseBinding?.trigger {
+            message.title = "\(mouse.label) is unavailable · check permissions"
         } else {
-            message.title = shortcuts.active == nil ? "Choose a dictation shortcut" : "Ready"
+            message.title = "Ready"
         }
     }
 
-    private func shortcutPressed(at time: TimeInterval) {
+    private func shortcutPressed(from source: DictationGesture.Source, at time: TimeInterval) {
         if let shortcutPicker {
-            if let active = shortcuts.active { shortcutPicker.captureCurrent(active) }
+            let active = source == .keyboard ? shortcuts.keyboardBinding : shortcuts.mouseBinding
+            if let active { shortcutPicker.captureCurrent(active) }
             return
         }
         guard recorder != nil || job == nil else { return }
-        applyGesture(gesture.press(at: time))
+        applyGesture(gesture.press(from: source, at: time))
     }
 
-    private func shortcutReleased(at time: TimeInterval) {
+    private func shortcutReleased(from source: DictationGesture.Source, at time: TimeInterval) {
         guard recorder != nil else { return }
-        applyGesture(gesture.release(at: time))
+        applyGesture(gesture.release(from: source, at: time))
     }
 
     private func applyGesture(_ action: DictationGesture.Action) {
@@ -129,10 +129,7 @@ final class PresswriteApp: NSObject, NSApplicationDelegate {
             begin()
             if recorder == nil { gesture.reset() }
         case .discard:
-            discardTake()
-            indicator.hide()
-            updateShortcutHint()
-            icon("waveform", "Presswrite")
+            discardShortcutTake()
         case .keepListening:
             message.title = "Listening · tap shortcut to stop"
             icon("mic.fill", "Presswrite · listening · tap shortcut to stop")
@@ -142,13 +139,29 @@ final class PresswriteApp: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func editShortcut() {
+    private func discardShortcutTake() {
+        discardTake()
+        indicator.hide()
+        updateShortcutHint()
+        icon("waveform", "Presswrite")
+    }
+
+    @objc private func editKeyboardShortcut() { editShortcut(.keyboard) }
+    @objc private func editMouseShortcut() { editShortcut(.mouse) }
+
+    private func editShortcut(_ source: DictationGesture.Source) {
         guard job == nil, shortcutPicker == nil else { return }
-        let picker = ShortcutPicker(current: dictationShortcut)
+        let picker = ShortcutPicker(source: source, current: source == .keyboard ? dictationBindings.keyboard : dictationBindings.mouse)
         shortcutPicker = picker
         defer { shortcutPicker = nil }
-        guard let chosen = picker.run() else { return }
-        if chosen.isCapsLock, !CapsLockMonitor.isAuthorized, !requestInputMonitoring(for: chosen) { return }
+        guard let result = picker.run() else { return }
+        guard case .binding(let chosen) = result else {
+            shortcuts.clearMouse()
+            dictationBindings.mouse = nil
+            saveBindings()
+            return
+        }
+        if chosen.needsKeyMonitoring, !CGPreflightListenEventAccess(), !requestInputMonitoring(for: chosen) { return }
         if chosen.usesMouse, !AXIsProcessTrusted() { accessibility(); return }
         var registered = shortcuts.register(chosen)
         if !registered, chosen.usesMouse, !CGPreflightListenEventAccess(), requestInputMonitoring(for: chosen) {
@@ -157,16 +170,22 @@ final class PresswriteApp: NSObject, NSApplicationDelegate {
         guard registered else {
             let alert = NSAlert()
             alert.messageText = "\(chosen.label) is unavailable"
-            alert.informativeText = chosen.isCapsLock || chosen.usesMouse
+            alert.informativeText = chosen.needsKeyMonitoring || chosen.usesMouse
                 ? "Check permissions in Privacy & Security, then reopen Presswrite and try again."
-                : "Choose another combination in Dictation Shortcut. macOS may reserve this one or another app may be using it."
+                : "Choose another key in Keyboard Shortcut. macOS may reserve this one or another app may be using it."
             alert.runModal()
             return
         }
-        dictationShortcut = chosen
-        chosen.save()
-        updateShortcutHint()
+        if source == .keyboard { dictationBindings.keyboard = chosen }
+        else { dictationBindings.mouse = chosen }
+        saveBindings()
         prewarmSpeechModel()
+    }
+
+    private func saveBindings() {
+        dictationBindings.save()
+        gesture.reset()
+        updateShortcutHint()
     }
 
     private func requestInputMonitoring(for shortcut: DictationShortcut) -> Bool {
@@ -181,6 +200,25 @@ final class PresswriteApp: NSObject, NSApplicationDelegate {
             NSWorkspace.shared.open(url)
         }
         return false
+    }
+
+    @objc private func about() {
+        let bundle = Bundle.main
+        let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development"
+        let alert = NSAlert()
+        alert.messageText = "Presswrite \(version)"
+        alert.informativeText = "Offline dictation for macOS. Speech recognition uses OpenAI Whisper via whisper.cpp. Optional local cleanup uses the OpenWhispr model via llama.cpp."
+        alert.addButton(withTitle: "Done")
+        alert.addButton(withTitle: "Open GitHub")
+        alert.addButton(withTitle: "Third-Party Notices")
+        NSApp.activate(ignoringOtherApps: true)
+        switch alert.runModal() {
+        case .alertSecondButtonReturn:
+            if let url = URL(string: "https://github.com/PatrickSchaller/Presswrite") { NSWorkspace.shared.open(url) }
+        case .alertThirdButtonReturn:
+            if let notices = bundle.resourceURL?.appendingPathComponent("Notices") { NSWorkspace.shared.open(notices) }
+        default: break
+        }
     }
 
     private lazy var menuMark: NSImage = {
@@ -208,19 +246,10 @@ final class PresswriteApp: NSObject, NSApplicationDelegate {
         indicator.show(text, temporary: true)
         icon("waveform", "Presswrite · " + text)
     }
-    private var speechModel: SpeechModel {
-        UserDefaults.standard.bool(forKey: "largerModel") ? .small : .base
-    }
-    @objc private func toggleModel() {
-        UserDefaults.standard.set(speechModel == .base, forKey: "largerModel")
-        if job == nil { prewarmSpeechModel() }
-    }
-
     private func prewarmSpeechModel() {
-        let model = speechModel
         queue.async { [transcriber] in
             // A load failure is retried and reported if the model is used.
-            try? transcriber.prepare(bundledModel(model))
+            try? transcriber.prepare(bundledModel())
         }
     }
     @objc private func toggleNaturalCleanup() {
@@ -242,15 +271,6 @@ final class PresswriteApp: NSObject, NSApplicationDelegate {
         if alert.runModal() == .alertFirstButtonReturn { WorkVocabulary.current = entry.stringValue }
     }
 
-    @objc private func copyLast() { copy(lastText) }
-    @objc private func copyRaw() { copy(lastRaw) }
-
-    private func copy(_ text: String) {
-        guard !text.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        notify("Copied")
-    }
     @objc private func accessibility() {
         let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         if AXIsProcessTrustedWithOptions([key: true] as CFDictionary) {
@@ -281,7 +301,7 @@ final class PresswriteApp: NSObject, NSApplicationDelegate {
     }
 
     private var microphoneReadyMessage: String {
-        shortcuts.active.map { "Microphone ready · hold \($0.label)" } ?? "Microphone ready · choose a dictation shortcut"
+        shortcuts.active.first.map { "Microphone ready · hold \($0.label)" } ?? "Microphone ready · choose a dictation shortcut"
     }
 
     @objc private func editorActivated(_ notification: Notification) {
@@ -294,7 +314,7 @@ final class PresswriteApp: NSObject, NSApplicationDelegate {
         let id = InferenceJob()
         do {
             let take = TranscriptionSession(transcriber: transcriber, queue: queue,
-                                            model: try bundledModel(speechModel),
+                                            model: try bundledModel(),
                                             vocabulary: WorkVocabulary.current, job: id)
             let capture = MicrophoneCapture()
             destination = Destination.current()
@@ -347,7 +367,6 @@ final class PresswriteApp: NSObject, NSApplicationDelegate {
                 switch result {
                 case .failure(let error): self.reset(); self.notify(error.localizedDescription)
                 case .success(let transcript):
-                    let raw = transcript.text
                     let light = Cleanup.light(transcript.corrected)
                     if natural && NaturalCleanup.needsModel(light) {
                         self.indicator.show("Cleaning up")
@@ -355,36 +374,37 @@ final class PresswriteApp: NSObject, NSApplicationDelegate {
                         let worker = self.cleanupWorker
                         self.queue.async { [weak self] in
                             let text = NaturalCleanup.polish(light, job: id, worker: worker)
-                            DispatchQueue.main.async { [weak self] in self?.deliver(text, raw: raw, id: id) }
+                            DispatchQueue.main.async { [weak self] in self?.deliver(text, id: id) }
                         }
-                    } else if polish && !raw.isEmpty {
+                    } else if polish && !transcript.text.isEmpty {
                         self.indicator.show("Cleaning up")
                         Task { @MainActor in
                             let result = await Cleanup.polished(transcript.corrected)
-                            self.deliver(result.text, raw: raw, id: id, fallback: !result.usedModel)
+                            self.deliver(result.text, id: id, fallback: !result.usedModel)
                         }
-                    } else { self.deliver(light, raw: raw, id: id) }
+                    } else { self.deliver(light, id: id) }
                 }
             }
         }
     }
-    private func deliver(_ text: String, raw: String, id: InferenceJob, fallback: Bool = false) {
+    private func deliver(_ text: String, id: InferenceJob, fallback: Bool = false) {
         guard job === id else { return }
         let target = destination
         let released = releaseTime
-        reset()
-        guard !text.isEmpty else { notify("No speech heard"); return }
-        lastText = text
-        lastRaw = raw
-        copyItem.isEnabled = true
-        copyRawItem.isEnabled = !raw.isEmpty
-        let result: String
-        if let target { result = target.insert(text) }
-        else if IsSecureEventInputEnabled() { result = "Secure input · automatic insertion paused" }
-        else { result = Destination.copyForPaste(text, reason: "No destination field") }
-        notify(fallback ? result + " · light cleanup" : result)
-        if let released {
-            message.title += String(format: " (%.1f s after stop)", ProcessInfo.processInfo.systemUptime - released)
+        guard !text.isEmpty else { reset(); notify("No speech heard"); return }
+        Task { @MainActor in
+            guard job === id else { return }
+            shortcuts.listenForCancel(false)
+            let result: String
+            if let target { result = await target.insert(text, cancelled: { id.isCancelled }) }
+            else if IsSecureEventInputEnabled() { result = "Secure input · automatic insertion paused" }
+            else { result = Destination.copyForPaste(text, reason: "No destination field") }
+            guard job === id else { return }
+            reset()
+            notify(fallback ? result + " · light cleanup" : result)
+            if let released {
+                message.title += String(format: " (%.1f s after stop)", ProcessInfo.processInfo.systemUptime - released)
+            }
         }
     }
     private func reset() {
@@ -418,10 +438,9 @@ final class PresswriteApp: NSObject, NSApplicationDelegate {
 
 extension PresswriteApp: NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
-        shortcutItem.isEnabled = job == nil
+        keyboardShortcutItem.isEnabled = job == nil
+        mouseShortcutItem.isEnabled = job == nil
         accessibilityItem.title = AXIsProcessTrusted() ? "Accessibility Access Enabled" : "Enable Accessibility for Auto-Insert…"
-        modelItem.title = "Use Larger Speech Model"
-        modelItem.state = speechModel == .small ? .on : .off
         naturalItem.title = "Natural Speech Cleanup (Local)"
         naturalItem.state = naturalCleanupEnabled && !(enablePolish && Cleanup.modelAvailable) ? .on : .off
         polishItem.title = Cleanup.modelAvailable ? "Apple Intelligence Cleanup" : "Apple Intelligence Cleanup (unavailable)"

@@ -10,15 +10,25 @@ private func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
 
 // Some terminal and web editors expose a focused window but no text element.
 enum InsertionRoute: Equatable {
-    case field, windowPaste, codexPaste, copy(String), secure
+    case paste, copy(String), secure
     static func resolve(trusted: Bool, sameApp: Bool, secure: Bool, sameWindow: Bool?,
-                        sameField: Bool?, bothFieldsMissing: Bool, codex: Bool = false) -> Self {
+                        sameField: Bool?, bothFieldsMissing: Bool) -> Self {
         if secure { return .secure }
         guard trusted else { return .copy("Enable Accessibility") }
         guard sameApp, sameWindow != false else { return .copy("Destination changed") }
-        if sameField == true { return codex ? .codexPaste : .field }
-        if bothFieldsMissing && sameWindow == true { return codex ? .codexPaste : .windowPaste }
+        if sameField == true || (bothFieldsMissing && sameWindow == true) { return .paste }
         return .copy("Couldn’t confirm the cursor")
+    }
+}
+
+struct PasteVerification {
+    let selection: NSRange
+    let text: String
+
+    var insertedRange: NSRange { NSRange(location: selection.location, length: text.utf16.count) }
+
+    func matches(caret: NSRange, insertedText: String?) -> Bool {
+        caret == NSRange(location: NSMaxRange(insertedRange), length: 0) && insertedText == text
     }
 }
 
@@ -78,22 +88,28 @@ struct Destination {
         return CFEqual(first, second)
     }
 
-    private func spaced(_ text: String, in field: AXUIElement) -> String {
+    private static func selectedRange(in field: AXUIElement) -> NSRange? {
         guard let value = attribute(field, kAXSelectedTextRangeAttribute),
-              CFGetTypeID(value) == AXValueGetTypeID() else { return text }
+              CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
         var selection = CFRange()
-        guard AXValueGetValue(value as! AXValue, .cfRange, &selection), selection.location >= 0 else { return text }
-        func adjacent(_ index: Int) -> Character? {
-            guard index >= 0 else { return nil }
-            var range = CFRange(location: index, length: 1)
-            guard let parameter = AXValueCreate(.cfRange, &range) else { return nil }
-            var value: CFTypeRef?
-            guard AXUIElementCopyParameterizedAttributeValue(field, kAXStringForRangeParameterizedAttribute as CFString,
-                                                              parameter, &value) == .success else { return nil }
-            return (value as? String)?.first
-        }
-        let before = adjacent(selection.location - 1)
-        let after = adjacent(selection.location + selection.length)
+        guard AXValueGetValue(value as! AXValue, .cfRange, &selection), selection.location >= 0, selection.length >= 0,
+              selection.location <= Int.max - selection.length else { return nil }
+        return NSRange(location: selection.location, length: selection.length)
+    }
+
+    private static func text(in range: NSRange, of field: AXUIElement) -> String? {
+        guard range.location >= 0 else { return nil }
+        var range = CFRange(location: range.location, length: range.length)
+        guard let parameter = AXValueCreate(.cfRange, &range) else { return nil }
+        var value: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(field, kAXStringForRangeParameterizedAttribute as CFString,
+                                                         parameter, &value) == .success else { return nil }
+        return value as? String
+    }
+
+    private func spaced(_ text: String, in field: AXUIElement, selection: NSRange) -> String {
+        let before = Self.text(in: NSRange(location: selection.location - 1, length: 1), of: field)?.first
+        let after = Self.text(in: NSRange(location: NSMaxRange(selection), length: 1), of: field)?.first
         let prefix = before.map { $0.isLetter || $0.isNumber || ".!?,".contains($0) } == true
             && text.first.map { $0.isLetter || $0.isNumber } == true
         let suffix = after.map { $0.isLetter || $0.isNumber } == true
@@ -104,7 +120,7 @@ struct Destination {
     static func copyForPaste(_ transcript: String, reason: String) -> String {
         let board = NSPasteboard.general
         board.clearContents()
-        guard board.setString(transcript, forType: .string) else { return "Clipboard unavailable · choose Copy Last Dictation" }
+        guard board.setString(transcript, forType: .string) else { return "Clipboard unavailable · try again" }
         return reason + " · copied for ⌘V"
     }
 
@@ -115,10 +131,10 @@ struct Destination {
         return InsertionRoute.resolve(trusted: AXIsProcessTrusted(), sameApp: now?.pid == pid,
                                       secure: secure || now?.secure == true || IsSecureEventInputEnabled(),
                                       sameWindow: sameWindow, sameField: sameField,
-                                      bothFieldsMissing: field == nil && now?.field == nil, codex: codex)
+                                      bothFieldsMissing: field == nil && now?.field == nil)
     }
 
-    // Use Codex’s Paste menu action so its web editor receives a normal paste.
+    // Use the editor's ordinary Paste action, which can update rich-text models.
     // On macOS, zero AX menu modifiers means Command with no extra modifiers.
     private func pasteMenuItem() -> AXUIElement? {
         let app = AXUIElementCreateApplication(pid)
@@ -140,33 +156,44 @@ struct Destination {
         return nil
     }
 
-    func insert(_ transcript: String) -> String {
+    @MainActor func insert(_ transcript: String, cancelled: () -> Bool) async -> String {
         let now = Destination.current()
-        let route = route(to: now)
-        var text = transcript
-        switch route {
+        switch route(to: now) {
         case .secure: return "Secure input · automatic insertion paused"
-        case .copy(let reason): return Self.copyForPaste(text, reason: reason)
-        case .field:
-            if let field = now?.field {
-                text = spaced(transcript, in: field)
-                if AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString) == .success {
-                    return "Inserted"
-                }
-            }
-        case .codexPaste:
-            if let field = now?.field { text = spaced(transcript, in: field) }
-        case .windowPaste: break
+        case .copy(let reason): return Self.copyForPaste(transcript, reason: reason)
+        case .paste: break
         }
+        let paste = pasteMenuItem()
+        let destination = Destination.current()
+        guard !cancelled() else { return "Cancelled" }
+        switch route(to: destination) {
+        case .secure: return "Secure input · automatic insertion paused"
+        case .copy(let reason): return Self.copyForPaste(transcript, reason: reason)
+        case .paste: break
+        }
+        var text = transcript
+        var verification: PasteVerification?
+        if let field = destination?.field, let selection = Self.selectedRange(in: field) {
+            text = spaced(transcript, in: field, selection: selection)
+            if selection.location <= Int.max - text.utf16.count {
+                verification = PasteVerification(selection: selection, text: text)
+            }
+        }
+        guard !IsSecureEventInputEnabled() else { return "Secure input · automatic insertion paused" }
         let board = NSPasteboard.general
         board.clearContents()
-        guard board.setString(text, forType: .string) else { return "Clipboard unavailable · choose Copy Last Dictation" }
-        if route == .codexPaste, let paste = pasteMenuItem() {
-            guard self.route(to: Destination.current()) == .codexPaste else { return "Focus changed · copied for ⌘V" }
+        guard board.setString(text, forType: .string) else { return "Clipboard unavailable · try again" }
+        let clipboardVersion = board.changeCount
+        if let paste {
+            let focus = route(to: Destination.current())
+            if focus == .secure { return "Secure input · automatic insertion paused" }
+            guard focus == .paste else { return "Focus changed · copied for ⌘V" }
+            guard board.changeCount == clipboardVersion else { return "Clipboard changed · try again" }
             let result = AXUIElementPerformAction(paste, kAXPressAction as CFString)
-            if result == .success { return "Codex Paste selected" }
-            // A timeout can arrive after the editor already performed the paste.
-            if result == .cannotComplete { return "Codex paste unconfirmed · transcript on clipboard" }
+            if result == .success || result == .cannotComplete {
+                // A timeout may arrive after paste happened. Avoid a duplicate retry.
+                return await confirmPaste(verification, cancelled: cancelled)
+            }
         }
         guard CGPreflightPostEventAccess() else { return "Enable Accessibility · copied for ⌘V" }
         guard let down = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
@@ -175,11 +202,28 @@ struct Destination {
             return "Paste unavailable · copied for ⌘V"
         }
         if IsSecureEventInputEnabled() { return "Secure input · automatic insertion paused" }
-        if codex && self.route(to: Destination.current()) != .codexPaste { return "Focus changed · copied for ⌘V" }
+        guard route(to: Destination.current()) == .paste else { return "Focus changed · copied for ⌘V" }
+        guard board.changeCount == clipboardVersion else { return "Clipboard changed · try again" }
         down.flags = .maskCommand
         up.flags = .maskCommand
         down.postToPid(pid)
         up.postToPid(pid)
-        return "Paste sent · transcript on clipboard"
+        return await confirmPaste(verification, cancelled: cancelled)
+    }
+
+    @MainActor private func confirmPaste(_ verification: PasteVerification?, cancelled: () -> Bool) async -> String {
+        if let verification {
+            for delay in [30, 65, 95] {
+                try? await Task.sleep(for: .milliseconds(delay))
+                guard !cancelled() else { return "Cancelled" }
+                let destination = Destination.current()
+                guard route(to: destination) == .paste, let field = destination?.field else { break }
+                if let caret = Self.selectedRange(in: field),
+                   verification.matches(caret: caret, insertedText: Self.text(in: verification.insertedRange, of: field)) {
+                    return "Inserted"
+                }
+            }
+        }
+        return "Paste requested · check the editor"
     }
 }

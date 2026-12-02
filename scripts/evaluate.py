@@ -1,5 +1,6 @@
-"""Compare the shipped models on the same audio. Requires macOS and a built app."""
+"""Evaluate Presswrite on the same audio. Requires macOS and a built app."""
 import argparse
+import os
 import pathlib
 import re
 import subprocess
@@ -9,6 +10,7 @@ import wave
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 APP = ROOT / "dist/Presswrite.app/Contents/MacOS/Presswrite"
+SMALL = ROOT / ".build/deps/small.en.bin"
 CASES = [
     ("message", "Samantha", "165", "Please send the revised budget to the design team before lunch.", None),
     ("correction", "Daniel", "170", "Schedule the review for Tuesday, actually, Thursday at noon.",
@@ -33,9 +35,13 @@ def evaluate(path, name, expected):
         duration = wav.getnframes() / wav.getframerate()
     if duration == 0:
         raise RuntimeError(f"{path} contains no audio")
-    for model in ("base", "small"):
+    env = os.environ.copy()
+    if SMALL.is_file():
+        env.setdefault("PRESSWRITE_SMALL_MODEL", str(SMALL))
+    use_small = "PRESSWRITE_SMALL_MODEL" in env or (APP.parent.parent / "Resources/small.en.bin").is_file()
+    for model in ("base", "small") if use_small else ("base",):
         start = time.monotonic()
-        result = subprocess.run([APP, "--transcribe", path, model], capture_output=True, text=True)
+        result = subprocess.run([APP, "--transcribe", path, model], capture_output=True, text=True, env=env)
         if result.returncode:
             raise RuntimeError(result.stderr or f"Transcription exited with {result.returncode}")
         actual = result.stdout.strip()

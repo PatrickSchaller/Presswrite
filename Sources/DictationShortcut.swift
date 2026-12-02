@@ -4,15 +4,20 @@ import Carbon
 struct DictationShortcut: Equatable {
     enum Trigger: Equatable {
         case key(code: UInt32, modifiers: UInt32)
-        case mouse(button: Int)
+        case mouse(button: Int, modifiers: UInt32)
     }
 
     static let standard = Self(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey | shiftKey), name: "Space")!
     static let capsLock = Self(keyCode: UInt32(kVK_CapsLock), modifiers: 0, name: "Caps Lock")!
-    private static let defaultsKey = "dictationShortcut"
-    private static let modifierKeys: Set<UInt32> = [UInt32(kVK_Command), UInt32(kVK_RightCommand),
-        UInt32(kVK_Shift), UInt32(kVK_RightShift), UInt32(kVK_Option), UInt32(kVK_RightOption),
-        UInt32(kVK_Control), UInt32(kVK_RightControl), UInt32(kVK_Function)]
+    static let fn = Self(keyCode: UInt32(kVK_Function), modifiers: 0, name: "Fn / Globe")!
+    private static let modifierKeys: [UInt32: String] = [
+        UInt32(kVK_Command): "Left Command", UInt32(kVK_RightCommand): "Right Command",
+        UInt32(kVK_Shift): "Left Shift", UInt32(kVK_RightShift): "Right Shift",
+        UInt32(kVK_Option): "Left Option", UInt32(kVK_RightOption): "Right Option",
+        UInt32(kVK_Control): "Left Control", UInt32(kVK_RightControl): "Right Control",
+        UInt32(kVK_Function): "Fn / Globe"
+    ]
+    private static let supportedModifiers = UInt32(controlKey | optionKey | shiftKey | cmdKey)
     private static let modifierNames: [(NSEvent.ModifierFlags, UInt32, String)] = [
         (.control, UInt32(controlKey), "Control"), (.option, UInt32(optionKey), "Option"),
         (.shift, UInt32(shiftKey), "Shift"), (.command, UInt32(cmdKey), "Command")
@@ -29,13 +34,19 @@ struct DictationShortcut: Equatable {
     let trigger: Trigger
     private let name: String
     var isCapsLock: Bool { trigger == Self.capsLock.trigger }
+    var standaloneModifier: UInt32? {
+        guard case .key(let code, 0) = trigger, Self.modifierKeys[code] != nil else { return nil }
+        return code
+    }
+    var needsKeyMonitoring: Bool { isCapsLock || standaloneModifier != nil }
     var usesMouse: Bool {
         if case .mouse = trigger { return true }
         return false
     }
     var modifiers: UInt32 {
-        if case .key(_, let modifiers) = trigger { return modifiers }
-        return 0
+        switch trigger {
+        case .key(_, let modifiers), .mouse(_, let modifiers): return modifiers
+        }
     }
 
     var label: String {
@@ -44,17 +55,28 @@ struct DictationShortcut: Equatable {
     }
 
     private init?(keyCode: UInt32, modifiers: UInt32, name: String) {
-        let supported = UInt32(controlKey | optionKey | shiftKey | cmdKey)
-        guard keyCode <= UInt16.max, keyCode != kVK_Escape, !Self.modifierKeys.contains(keyCode),
-              modifiers & ~supported == 0, keyCode != kVK_CapsLock || modifiers == 0, !name.isEmpty else { return nil }
+        guard keyCode <= UInt16.max, keyCode != kVK_Escape, modifiers & ~Self.supportedModifiers == 0,
+              (Self.modifierKeys[keyCode] == nil && keyCode != kVK_CapsLock) || modifiers == 0, !name.isEmpty else { return nil }
         self.trigger = .key(code: keyCode, modifiers: modifiers)
         self.name = name
     }
 
-    init?(mouseButton: Int) {
-        guard (2...31).contains(mouseButton) else { return nil }
-        trigger = .mouse(button: mouseButton)
-        name = mouseButton == 2 ? "Middle Mouse Button" : "Mouse Button \(mouseButton + 1)"
+    init?(mouseButton: Int, modifiers: UInt32 = 0) {
+        guard (0...31).contains(mouseButton), modifiers & ~Self.supportedModifiers == 0,
+              mouseButton > 1 || modifiers != 0 else { return nil }
+        trigger = .mouse(button: mouseButton, modifiers: modifiers)
+        switch mouseButton {
+        case 0: name = "Left Mouse Button"
+        case 1: name = "Right Mouse Button"
+        case 2: name = "Middle Mouse Button"
+        default: name = "Mouse Button \(mouseButton + 1)"
+        }
+    }
+
+    static func carbonModifiers(_ flags: NSEvent.ModifierFlags) -> UInt32 {
+        modifierNames.reduce(UInt32(0)) { result, modifier in
+            flags.contains(modifier.0) ? result | modifier.1 : result
+        }
     }
 
     init?(event: NSEvent) {
@@ -62,10 +84,13 @@ struct DictationShortcut: Equatable {
             self = .capsLock
             return
         }
-        guard event.type == .keyDown else { return nil }
-        let modifiers = Self.modifierNames.reduce(UInt32(0)) { flags, modifier in
-            event.modifierFlags.contains(modifier.0) ? flags | modifier.1 : flags
+        let code = UInt32(event.keyCode)
+        if event.type == .flagsChanged, let name = Self.modifierKeys[code] {
+            self.init(keyCode: code, modifiers: 0, name: name)
+            return
         }
+        guard event.type == .keyDown, Self.modifierKeys[code] == nil else { return nil }
+        let modifiers = Self.carbonModifiers(event.modifierFlags)
         let key = Int(event.keyCode)
         let name: String
         if let named = Self.namedKeys[key] {
@@ -81,21 +106,47 @@ struct DictationShortcut: Equatable {
         self.init(keyCode: UInt32(event.keyCode), modifiers: modifiers, name: name)
     }
 
-    static func load(from defaults: UserDefaults = .standard) -> Self {
-        guard let saved = defaults.dictionary(forKey: defaultsKey) else { return .standard }
-        if let button = saved["mouseButton"] as? Int { return Self(mouseButton: button) ?? .standard }
+    fileprivate init?(saved: [String: Any]) {
+        if let button = saved["mouseButton"] as? Int {
+            self.init(mouseButton: button, modifiers: saved["modifiers"] as? UInt32 ?? 0)
+            return
+        }
         guard let keyCode = saved["keyCode"] as? UInt32,
-              let modifiers = saved["modifiers"] as? UInt32, let name = saved["name"] as? String,
-              let shortcut = Self(keyCode: keyCode, modifiers: modifiers, name: name) else { return .standard }
-        return shortcut
+              let modifiers = saved["modifiers"] as? UInt32, let name = saved["name"] as? String else { return nil }
+        self.init(keyCode: keyCode, modifiers: modifiers, name: name)
+    }
+
+    fileprivate var saved: [String: Any] {
+        switch trigger {
+        case .key(let code, let modifiers):
+            return ["keyCode": code, "modifiers": modifiers, "name": name]
+        case .mouse(let button, let modifiers):
+            return ["mouseButton": button, "modifiers": modifiers]
+        }
+    }
+}
+
+struct DictationBindings: Equatable {
+    private static let defaultsKey = "dictationBindings"
+    var keyboard: DictationShortcut = .standard
+    var mouse: DictationShortcut?
+
+    static func load(from defaults: UserDefaults = .standard) -> Self {
+        if let values = defaults.dictionary(forKey: defaultsKey) {
+            let keyboard = (values["keyboard"] as? [String: Any]).flatMap(DictationShortcut.init(saved:))
+            let mouse = (values["mouse"] as? [String: Any]).flatMap(DictationShortcut.init(saved:))
+            return Self(keyboard: (keyboard?.usesMouse == false ? keyboard : nil) ?? .standard,
+                        mouse: mouse?.usesMouse == true ? mouse : nil)
+        }
+        guard let value = defaults.dictionary(forKey: "dictationShortcut"), let legacy = DictationShortcut(saved: value) else {
+            return Self()
+        }
+        return legacy.usesMouse ? Self(mouse: legacy) : Self(keyboard: legacy)
     }
 
     func save(to defaults: UserDefaults = .standard) {
-        switch trigger {
-        case .key(let code, let modifiers):
-            defaults.set(["keyCode": code, "modifiers": modifiers, "name": name], forKey: Self.defaultsKey)
-        case .mouse(let button):
-            defaults.set(["mouseButton": button], forKey: Self.defaultsKey)
-        }
+        var values = ["keyboard": keyboard.saved]
+        if let mouse { values["mouse"] = mouse.saved }
+        defaults.set(values, forKey: Self.defaultsKey)
     }
 }

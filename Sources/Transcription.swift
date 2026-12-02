@@ -102,10 +102,14 @@ enum SpeechModel: String {
 }
 
 func bundledModel(_ model: SpeechModel = .base) throws -> URL {
-    guard let url = Bundle.main.url(forResource: model.rawValue + ".en", withExtension: "bin") else {
-        throw DictationError.message("The bundled English model is missing. Rebuild Presswrite.")
+    if let url = Bundle.main.url(forResource: model.rawValue + ".en", withExtension: "bin") { return url }
+    if model == .small {
+        if let path = ProcessInfo.processInfo.environment["PRESSWRITE_SMALL_MODEL"], FileManager.default.fileExists(atPath: path) {
+            return URL(fileURLWithPath: path)
+        }
+        throw DictationError.message("Use the voice comparison to run Small, or point PRESSWRITE_SMALL_MODEL at its local model file.")
     }
-    return url
+    throw DictationError.message("The bundled English model is missing. Rebuild Presswrite.")
 }
 
 // A take owns its model selection, language hints and ordered decoding state.

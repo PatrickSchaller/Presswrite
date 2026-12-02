@@ -4,12 +4,12 @@ import Foundation
 struct InsertionChecks {
     static func main() {
         func route(trust: Bool = true, app: Bool = true, secure: Bool = false,
-                   window: Bool? = true, field: Bool? = true, missing: Bool = false, codex: Bool = false) -> InsertionRoute {
+                   window: Bool? = true, field: Bool? = true, missing: Bool = false) -> InsertionRoute {
             InsertionRoute.resolve(trusted: trust, sameApp: app, secure: secure, sameWindow: window,
-                                   sameField: field, bothFieldsMissing: missing, codex: codex)
+                                   sameField: field, bothFieldsMissing: missing)
         }
-        precondition(route() == .field)
-        precondition(route(field: nil, missing: true) == .windowPaste)
+        precondition(route() == .paste)
+        precondition(route(field: nil, missing: true) == .paste)
         precondition(route(trust: false) == .copy("Enable Accessibility"))
         precondition(route(app: false) == .copy("Destination changed"))
         precondition(route(window: false) == .copy("Destination changed"))
@@ -18,11 +18,13 @@ struct InsertionChecks {
         precondition(route(window: nil, field: nil, missing: true) == .copy("Couldn’t confirm the cursor"))
         precondition(route(secure: true, field: nil, missing: true) == .secure)
         precondition(route(trust: false, secure: true) == .secure)
-        precondition(route(codex: true) == .codexPaste)
-        precondition(route(field: nil, missing: true, codex: true) == .codexPaste)
-        precondition(route(field: false, codex: true) == .copy("Couldn’t confirm the cursor"))
-        precondition(route(window: false, codex: true) == .copy("Destination changed"))
-        precondition(route(secure: true, codex: true) == .secure)
+        let paste = PasteVerification(selection: NSRange(location: 10, length: 6), text: " Café 👍")
+        let ending = NSRange(location: 10 + " Café 👍".utf16.count, length: 0)
+        precondition(paste.insertedRange.length == " Café 👍".utf16.count)
+        precondition(!paste.matches(caret: paste.selection, insertedText: paste.text))
+        precondition(!paste.matches(caret: ending, insertedText: "different"))
+        precondition(!paste.matches(caret: ending, insertedText: nil))
+        precondition(paste.matches(caret: ending, insertedText: paste.text))
         let vocabulary = WorkVocabulary(WorkVocabulary.defaults)
         precondition(vocabulary.apply(to: "a whisper flow subscription in WiSpr Flow")
                      == "a Wispr Flow subscription in Wispr Flow")

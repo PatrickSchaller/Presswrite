@@ -22,7 +22,7 @@ if (-not $whisper) { throw 'whisper-cli.exe was not built' }
 & $whisper.FullName -m $model -f .build/whisper.cpp/samples/jfk.wav -l en -nt
 ```
 
-Expect English text beginning with “And so my fellow Americans.” Try a short 16 kHz mono PCM WAV with words you dictate for work. `scripts/build.sh` pins the larger `small.en` model and its checksum when you are ready to compare speed and accuracy.
+Expect English text beginning with “And so my fellow Americans.” Try a short 16 kHz mono PCM WAV with words you dictate for work. `scripts/voice-bench/start.sh` pins the larger `small.en` model and its checksum when you are ready to compare speed and accuracy.
 
 ## 2. Build the tray app
 

@@ -17,8 +17,6 @@ fetch "$deps/whisper.zip" a970006f256c8e689bc79e73f7fa7ddb8c1ed2703ad43ee48eb545
     https://github.com/ggml-org/whisper.cpp/releases/download/v1.8.3/whisper-v1.8.3-xcframework.zip
 fetch "$deps/base.en.bin" 4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f \
     'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin?download=true'
-fetch "$deps/small.en.bin" bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30 \
-    'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q5_1.bin?download=true'
 fetch "$deps/cleanup.gguf" 6a243402b9b85258f8e3f0dfcd93fd3b13120950d08e7197f7191c24484ed7bf \
     'https://huggingface.co/OpenWhispr/openwhispr-cleanup-0.8b-GGUF/resolve/45dc9070e12d4f5e5baf176180062b930804f154/openwhispr-cleanup-0.8b-v1-Q8_0.gguf?download=true'
 fetch "$deps/llama-x86_64.tar.gz" c8094268b6bf62f4998f0e45656fd9f5e2d4afb6b1cd0044d761db64be1dd47d \
@@ -62,7 +60,8 @@ swiftc -O -module-cache-path .build/ModuleCache Sources/BrandMark.swift scripts/
 .build/render-icon "$icon_build"
 iconutil -c icns "$icon_build/Presswrite.iconset" -o "$app/Contents/Resources/Presswrite.icns"
 cp Info.plist "$app/Contents/Info.plist"
-cp "$deps/base.en.bin" "$deps/small.en.bin" "$deps/cleanup.gguf" "$app/Contents/Resources/"
+rm -f "$app/Contents/Resources/small.en.bin"
+cp "$deps/base.en.bin" "$deps/cleanup.gguf" "$app/Contents/Resources/"
 ditto Notices "$app/Contents/Resources/Notices"
 codesign --force --sign - "$app/Contents/Frameworks/whisper.framework"
 codesign --force --sign - "$app"

@@ -1,49 +1,54 @@
 import ApplicationServices
-import CoreFoundation
+import AppKit
 import CoreGraphics
 import Foundation
 
 final class MouseShortcutMonitor {
     private let button: Int
+    private let modifiers: UInt32
     private let changed: (Bool, Double) -> Void
-    private var tap: CFMachPort?
-    private var source: CFRunLoopSource?
+    private var tap: ShortcutEventTap?
     private var down = false
 
-    init?(button: Int, changed: @escaping (Bool, Double) -> Void) {
+    init?(button: Int, modifiers: UInt32, changed: @escaping (Bool, Double) -> Void) {
         guard AXIsProcessTrusted() else { return nil }
         self.button = button
+        self.modifiers = modifiers
         self.changed = changed
-        let types: [CGEventType] = [.otherMouseDown, .otherMouseDragged, .otherMouseUp]
-        let mask = types.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
-        guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
-                                          options: .defaultTap, eventsOfInterest: mask, callback: { _, type, event, context in
-            guard let context else { return Unmanaged.passUnretained(event) }
-            return Unmanaged<MouseShortcutMonitor>.fromOpaque(context).takeUnretainedValue().handle(type, event: event)
-        }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return nil }
-        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
-            CFMachPortInvalidate(tap)
-            return nil
+        let types: [CGEventType]
+        switch button {
+        case 0: types = [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+        case 1: types = [.rightMouseDown, .rightMouseDragged, .rightMouseUp]
+        default: types = [.otherMouseDown, .otherMouseDragged, .otherMouseUp]
         }
+        guard let tap = ShortcutEventTap(types: types, options: .defaultTap, handle: { [weak self] type, event in
+            guard let self else { return event }
+            return self.handle(type, event: event)
+        }) else { return nil }
         self.tap = tap
-        self.source = source
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
     }
 
-    private func handle(_ type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+    private func handle(_ type: CGEventType, event: CGEvent) -> CGEvent? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             if down { report(down: false, at: ProcessInfo.processInfo.systemUptime) }
-            return Unmanaged.passUnretained(event)
+            return event
         }
-        guard event.getIntegerValueField(.mouseEventButtonNumber) == button else { return Unmanaged.passUnretained(event) }
-        if type == .otherMouseDragged {
+        guard event.getIntegerValueField(.mouseEventButtonNumber) == button else { return event }
+        switch type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            let flags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
+            guard DictationShortcut.carbonModifiers(flags) == modifiers else { return event }
+            report(down: true, at: Double(event.timestamp) / 1_000_000_000)
+        case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            guard down else { return event }
             event.type = .mouseMoved
-            return Unmanaged.passUnretained(event)
+            return event
+        case .leftMouseUp, .rightMouseUp, .otherMouseUp:
+            guard down else { return event }
+            report(down: false, at: Double(event.timestamp) / 1_000_000_000)
+        default:
+            return event
         }
-        // Reserve the selected button for dictation. Let every other mouse button through.
-        report(down: type == .otherMouseDown, at: Double(event.timestamp) / 1_000_000_000)
         return nil
     }
 
@@ -54,8 +59,4 @@ final class MouseShortcutMonitor {
         DispatchQueue.main.async { [weak self] in self?.changed(down, time) }
     }
 
-    deinit {
-        if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
-        if let tap { CFMachPortInvalidate(tap) }
-    }
 }
