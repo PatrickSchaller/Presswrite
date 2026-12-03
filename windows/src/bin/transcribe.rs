@@ -1,13 +1,14 @@
 //! Runs a WAV file through the same speech engine as the app.
 //!
-//!   presswrite-transcribe recording.wav [--model PATH] [--cpu] [--beam N] [--full-window] [--raw] [--realtime]
+//!   presswrite-transcribe recording.wav [--model PATH] [--cpu] [--beam N] [--full-window] [--no-vad] [--raw] [--realtime]
 //!
 //! `--realtime` feeds the audio at speaking pace, like the microphone, and
 //! reports how many sections were already decoded when "you let go".
-//! `--full-window` turns off the shortened window for short phrases, to compare.
+//! `--full-window` turns off Whisper's shortened window for short phrases, and
+//! `--no-vad` turns off Silero voice detection, to compare.
 //! Whisper's own log, including whether it found the GPU, goes to stderr.
 
-use presswrite::config::{DEFAULT_MODEL, resolve_model};
+use presswrite::config::{DEFAULT_MODEL, VAD_MODEL, resolve_model};
 use presswrite::engine::{Engine, Event, Settings};
 use presswrite::vocabulary::{DEFAULTS, Vocabulary};
 use std::path::PathBuf;
@@ -28,7 +29,7 @@ fn run() -> Result<(), String> {
     let mut wav: Option<PathBuf> = None;
     let mut model: Option<PathBuf> = None;
     let (mut use_gpu, mut beam_size, mut raw, mut realtime) = (true, 5, false, false);
-    let mut full_window = false;
+    let (mut full_window, mut vad) = (false, true);
     let mut vocabulary = DEFAULTS.to_string();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -44,9 +45,10 @@ fn run() -> Result<(), String> {
             "--raw" => raw = true,
             "--realtime" => realtime = true,
             "--full-window" => full_window = true,
+            "--no-vad" => vad = false,
             "-h" | "--help" => {
                 println!(
-                    "presswrite-transcribe <file.wav> [--model PATH] [--cpu] [--beam N] [--full-window] [--vocabulary TEXT] [--raw] [--realtime]"
+                    "presswrite-transcribe <file.wav> [--model PATH] [--cpu] [--beam N] [--full-window] [--no-vad] [--vocabulary TEXT] [--raw] [--realtime]"
                 );
                 return Ok(());
             }
@@ -73,9 +75,12 @@ fn run() -> Result<(), String> {
         use_gpu,
         beam_size,
         full_window,
+        vad: vad.then(|| app_folder.join("models").join(VAD_MODEL)),
     });
     match received.recv().map_err(|e| e.to_string())? {
-        Event::Loaded { seconds } => eprintln!("Model ready in {seconds:.2} s"),
+        Event::Loaded { seconds, summary } => {
+            eprintln!("Model ready in {seconds:.2} s · {summary}")
+        }
         Event::LoadFailed(error) => return Err(error),
         Event::Finished { .. } => unreachable!(),
     }

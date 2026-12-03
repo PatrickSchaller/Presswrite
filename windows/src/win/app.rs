@@ -7,7 +7,7 @@ use super::overlay::Overlay;
 use super::tray::{self, Item, Look, Tray};
 use super::util::{app_folder, config_path, inform, log, log_path, open, warn, wide};
 use super::{AppEvent, EVENTS, MAIN_WINDOW, WM_APP_EVENT, hook};
-use presswrite::config::Config;
+use presswrite::config::{Config, VAD_MODEL};
 use presswrite::engine::{self, Engine, MAX_SECONDS, Settings, Transcript};
 use presswrite::gesture::{Action, Gesture, Source};
 use presswrite::shortcut::Shortcut;
@@ -334,8 +334,8 @@ impl App {
                 }
             }
             AppEvent::MaskMenuKey => insert::send_menu_mask(),
-            AppEvent::Engine(engine::Event::Loaded { seconds }) => {
-                log(&format!("Speech model ready in {seconds:.1} s"));
+            AppEvent::Engine(engine::Event::Loaded { seconds, summary }) => {
+                log(&format!("Speech model ready in {seconds:.1} s · {summary}"));
                 self.model = Model::Ready;
                 self.refresh_tray();
                 if !self.announced {
@@ -543,15 +543,24 @@ impl App {
             use_gpu: self.config.use_gpu,
             beam_size: self.config.beam_size.clamp(1, 8),
             full_window: false,
+            vad: Some(app_folder().join("models").join(VAD_MODEL)),
         };
         if self.loaded.as_ref() == Some(&settings) {
             return;
         }
+        // A model folder is Parakeet, which has no GPU or beam settings.
+        let whisper = if settings.model.is_dir() {
+            String::new()
+        } else {
+            format!(
+                " · GPU {} · beam {}",
+                if settings.use_gpu { "on" } else { "off" },
+                settings.beam_size
+            )
+        };
         log(&format!(
-            "Loading {} · GPU {} · beam {} · shortcut {}",
+            "Loading {}{whisper} · shortcut {}",
             settings.model.display(),
-            if settings.use_gpu { "on" } else { "off" },
-            settings.beam_size,
             self.shortcut.label
         ));
         self.model = Model::Loading;
@@ -666,8 +675,8 @@ impl App {
 fn model_help(error: &str, config: &Config) -> String {
     if error.starts_with("Model not found") {
         format!(
-            "{error}\n\nDownload {} from huggingface.co/ggerganov/whisper.cpp into the models folder next to \
-             Presswrite.exe (scripts\\get-model.ps1 does this), then choose Reload Settings from the tray menu.",
+            "{error}\n\nRun scripts\\get-model.ps1 to download the speech model ({}) into the models folder \
+             next to Presswrite.exe, then choose Reload Settings from the tray menu.",
             config.model
         )
     } else {

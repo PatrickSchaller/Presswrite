@@ -1,7 +1,8 @@
 # Builds the Windows app on a real Windows machine and runs it end to end:
 # simulated key presses, a WAV file in place of the microphone, and a check
-# that the words reach a text box. The runner has no GPU, so speech runs on
-# the CPU here.
+# that the words reach a text box. The end-to-end test uses Parakeet, the
+# default model. Whisper gets command-line checks. The runner has no GPU, so
+# speech runs on the CPU here.
 name: Windows
 
 on:
@@ -60,7 +61,7 @@ jobs:
       - name: Unit tests
         run: cargo test --release --features vulkan --lib
 
-      # A ready-to-run app for the run's Summary page, without the 874 MB model.
+      # A ready-to-run app for the run's Summary page, without the speech model.
       - name: Upload the app
         uses: actions/upload-artifact@v4
         with:
@@ -73,19 +74,26 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Download test audio and a small model
+      - name: Download test audio and a small Whisper model
         run: |
           .\scripts\get-model.ps1 base.en-q5_1
           curl.exe --fail --location --silent --show-error --output "$env:RUNNER_TEMP\jfk.wav" https://raw.githubusercontent.com/ggml-org/whisper.cpp/v1.8.3/samples/jfk.wav
 
-      - name: Transcribe a file on the CPU
+      - name: Transcribe with Parakeet, the default model
+        run: |
+          $text = .\app\presswrite-transcribe.exe "$env:RUNNER_TEMP\jfk.wav"
+          if ($LASTEXITCODE -ne 0) { throw "presswrite-transcribe failed with exit code $LASTEXITCODE" }
+          Write-Host $text
+          if ($text -notmatch 'fellow Americans') { throw 'Unexpected transcript' }
+
+      - name: Transcribe with Whisper on the CPU
         run: |
           $text = .\app\presswrite-transcribe.exe "$env:RUNNER_TEMP\jfk.wav" --model app\models\ggml-base.en-q5_1.bin --cpu
           if ($LASTEXITCODE -ne 0) { throw "presswrite-transcribe failed with exit code $LASTEXITCODE" }
           Write-Host $text
           if ($text -notmatch 'fellow Americans') { throw 'Unexpected transcript' }
 
-      - name: Ask for the GPU on a machine without one
+      - name: Ask Whisper for the GPU on a machine without one
         continue-on-error: true
         run: |
           $text = .\app\presswrite-transcribe.exe "$env:RUNNER_TEMP\jfk.wav" --model app\models\ggml-base.en-q5_1.bin
@@ -93,16 +101,8 @@ jobs:
           Write-Host $text
           if ($text -notmatch 'fellow Americans') { throw 'Unexpected transcript' }
 
-      - name: Transcribe with the default large model on the CPU
-        continue-on-error: true
-        run: |
-          $text = .\app\presswrite-transcribe.exe "$env:RUNNER_TEMP\jfk.wav" --cpu
-          if ($LASTEXITCODE -ne 0) { throw "presswrite-transcribe failed with exit code $LASTEXITCODE" }
-          Write-Host $text
-          if ($text -notmatch 'fellow Americans') { throw 'Unexpected transcript' }
-
       - name: End-to-end test of the app
-        run: .\scripts\e2e-test.ps1 -Wav "$env:RUNNER_TEMP\jfk.wav" -Expect 'fellow Americans' -Model app\models\ggml-base.en-q5_1.bin
+        run: .\scripts\e2e-test.ps1 -Wav "$env:RUNNER_TEMP\jfk.wav" -Expect 'fellow Americans'
 
       - name: Save build cache
         if: always() && steps.cache.outputs.cache-hit != 'true'

@@ -16,6 +16,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use transcribe_rs::onnx::Quantization;
+use transcribe_rs::onnx::parakeet::ParakeetModel;
+use transcribe_rs::vad::{SileroVad, Vad};
+use transcribe_rs::{SpeechModel, TranscribeOptions};
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
 };
@@ -77,12 +81,17 @@ pub struct Settings {
     pub beam_size: i32,
     /// Always encode Whisper's full 30-second window. For comparisons.
     pub full_window: bool,
+    /// Silero's voice detection model. Without it, a loudness check decides
+    /// whether there's speech, and silence isn't trimmed.
+    pub vad: Option<PathBuf>,
 }
 
 #[derive(Debug)]
 pub enum Event {
     Loaded {
         seconds: f64,
+        /// Which engine and whether voice detection is on, for the log.
+        summary: String,
     },
     LoadFailed(String),
     Finished {
@@ -93,7 +102,7 @@ pub enum Event {
 
 #[derive(Debug, Clone)]
 pub struct Transcript {
-    /// Whisper's words before vocabulary fixes and cleanup.
+    /// The recognizer's words before vocabulary fixes and cleanup.
     pub raw: String,
     /// The text to insert.
     pub text: String,
@@ -189,10 +198,11 @@ fn run(receiver: Receiver<Command>, events: impl Fn(Event)) {
                 let started = Instant::now();
                 transcriber = None; // Free the old model before loading another.
                 match Transcriber::load(&settings) {
-                    Ok(loaded) => {
+                    Ok((loaded, summary)) => {
                         transcriber = Some(loaded);
                         events(Event::Loaded {
                             seconds: started.elapsed().as_secs_f64(),
+                            summary,
                         });
                     }
                     Err(error) => {
@@ -311,8 +321,146 @@ fn decode(take: &mut Take, audio: &[f32], transcriber: Option<&mut Transcriber>,
     }
 }
 
-/// Owns the loaded model. Used only on the speech thread.
+/// Speech probability that counts as speech. Lower than Silero's usual 0.5,
+/// so quiet word endings aren't trimmed off.
+const VAD_THRESHOLD: f32 = 0.3;
+/// Silero v4 takes 30 ms frames at 16 kHz.
+const VAD_FRAME: usize = 480;
+
+/// Owns the loaded models. Used only on the speech thread.
 pub struct Transcriber {
+    recognizer: Recognizer,
+    /// Silero voice detection, when its model file is there.
+    vad: Option<SileroVad>,
+}
+
+enum Recognizer {
+    Whisper(Box<Whisper>),
+    Parakeet(Box<ParakeetModel>),
+}
+
+impl Transcriber {
+    /// Loads a Parakeet model from a folder or a Whisper model from a file.
+    /// Also returns a summary for the log.
+    pub fn load(settings: &Settings) -> Result<(Self, String), String> {
+        let model = &settings.model;
+        let (recognizer, mut summary) = if model.is_dir() {
+            let parakeet = ParakeetModel::load(model, &Quantization::Int8)
+                .map_err(|e| format!("Couldn’t load {}: {e}", model.display()))?;
+            (
+                Recognizer::Parakeet(Box::new(parakeet)),
+                "Parakeet on the CPU".to_string(),
+            )
+        } else if model.is_file() {
+            (
+                Recognizer::Whisper(Box::new(Whisper::load(settings)?)),
+                "Whisper".to_string(),
+            )
+        } else {
+            return Err(format!("Model not found: {}", model.display()));
+        };
+        let vad = match &settings.vad {
+            Some(path) if path.is_file() => match SileroVad::new(path, VAD_THRESHOLD) {
+                Ok(vad) => {
+                    summary += " · voice detection on";
+                    Some(vad)
+                }
+                Err(e) => {
+                    summary += &format!(" · voice detection off: {e}");
+                    None
+                }
+            },
+            Some(path) => {
+                summary += &format!(" · voice detection off, {} is missing", path.display());
+                None
+            }
+            None => {
+                summary += " · voice detection off";
+                None
+            }
+        };
+        let mut transcriber = Self { recognizer, vad };
+        // The first run allocates buffers and, on a GPU, prepares its compute
+        // pipelines. Do that now rather than on your first dictation.
+        let warmup: Vec<f32> = (0..SAMPLE_RATE)
+            .map(|i| ((i as f32) * 0.05).sin() * 0.01)
+            .collect();
+        if let Some(vad) = transcriber.vad.as_mut() {
+            let _ = speech_span(vad, &warmup);
+        }
+        let _ = transcriber.recognize(&warmup, "", &Arc::new(AtomicBool::new(false)));
+        Ok((transcriber, summary))
+    }
+
+    pub fn transcribe(
+        &mut self,
+        audio: &[f32],
+        vocabulary: &str,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<String, String> {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(String::new());
+        }
+        // Only the part with speech, so silence costs nothing and can't be
+        // misheard as words.
+        let audio = match self.vad.as_mut() {
+            Some(vad) => match speech_span(vad, audio)? {
+                Some(span) => &audio[span],
+                None => return Ok(String::new()),
+            },
+            None if segmenter::has_speech(audio) => audio,
+            None => return Ok(String::new()),
+        };
+        self.recognize(audio, vocabulary, cancel)
+    }
+
+    fn recognize(
+        &mut self,
+        audio: &[f32],
+        vocabulary: &str,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<String, String> {
+        match &mut self.recognizer {
+            Recognizer::Whisper(whisper) => whisper.transcribe(audio, vocabulary, cancel),
+            // Parakeet takes no spelling hints. The vocabulary's
+            // "heard -> correct" fixes still apply to its text afterwards.
+            Recognizer::Parakeet(parakeet) => parakeet
+                .transcribe(audio, &TranscribeOptions::default())
+                .map(|result| result.text.trim().to_string())
+                .map_err(|e| format!("Parakeet couldn’t finish this recording: {e}")),
+        }
+    }
+}
+
+/// The stretch of `audio` with speech in it plus a little margin, or None
+/// when Silero hears no speech at all: silence, a fan, a click.
+fn speech_span(
+    vad: &mut SileroVad,
+    audio: &[f32],
+) -> Result<Option<std::ops::Range<usize>>, String> {
+    vad.reset();
+    let (mut first, mut last, mut frames) = (None, 0, 0);
+    for (index, frame) in audio.chunks_exact(VAD_FRAME).enumerate() {
+        if vad
+            .is_speech(frame)
+            .map_err(|e| format!("Voice detection failed: {e}"))?
+        {
+            first.get_or_insert(index);
+            last = index;
+            frames += 1;
+        }
+    }
+    // A frame or two is a click or a breath, not a word.
+    let Some(first) = first.filter(|_| frames >= 3) else {
+        return Ok(None);
+    };
+    let start = (first * VAD_FRAME).saturating_sub(SAMPLE_RATE * 3 / 10);
+    let end = ((last + 1) * VAD_FRAME + SAMPLE_RATE / 2).min(audio.len());
+    Ok(Some(start..end))
+}
+
+/// Whisper through whisper.cpp, on the GPU when this build and the PC have one.
+struct Whisper {
     _context: WhisperContext,
     state: WhisperState,
     /// The model's full encoder window, 1500 steps of 20 ms.
@@ -322,11 +470,8 @@ pub struct Transcriber {
     beam_size: i32,
 }
 
-impl Transcriber {
-    pub fn load(settings: &Settings) -> Result<Self, String> {
-        if !settings.model.is_file() {
-            return Err(format!("Model not found: {}", settings.model.display()));
-        }
+impl Whisper {
+    fn load(settings: &Settings) -> Result<Self, String> {
         let mut parameters = WhisperContextParameters::default();
         parameters.use_gpu(settings.use_gpu);
         parameters.gpu_device(preferred_gpu());
@@ -345,32 +490,22 @@ impl Transcriber {
         let cores = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4);
-        let mut transcriber = Self {
+        Ok(Self {
             audio_ctx: context.model_n_audio_ctx(),
             full_window: settings.full_window,
             _context: context,
             state,
             threads: (cores.saturating_sub(1)).clamp(1, 8) as i32,
             beam_size: settings.beam_size,
-        };
-        // The first GPU run prepares its compute pipelines, which can take a
-        // moment. Do that now rather than on your first dictation.
-        let warmup: Vec<f32> = (0..SAMPLE_RATE)
-            .map(|i| ((i as f32) * 0.05).sin() * 0.01)
-            .collect();
-        let _ = transcriber.run(&warmup, "", &Arc::new(AtomicBool::new(false)));
-        Ok(transcriber)
+        })
     }
 
-    pub fn transcribe(
+    fn transcribe(
         &mut self,
         audio: &[f32],
         vocabulary: &str,
         cancel: &Arc<AtomicBool>,
     ) -> Result<String, String> {
-        if cancel.load(Ordering::Relaxed) || !segmenter::has_speech(audio) {
-            return Ok(String::new());
-        }
         let prompt = if vocabulary.is_empty() {
             String::new()
         } else {

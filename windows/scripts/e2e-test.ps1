@@ -29,7 +29,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 if (-not $Exe) { $Exe = Join-Path $root 'app\presswrite.exe' }
-if (-not $Model) { $Model = Join-Path $root 'app\models\ggml-large-v3-turbo-q8_0.bin' }
+if (-not $Model) { $Model = Join-Path $root 'app\models\parakeet-tdt-0.6b-v2-int8' }
 $Wav = (Resolve-Path $Wav).Path
 $Model = (Resolve-Path $Model).Path
 $Exe = (Resolve-Path $Exe).Path

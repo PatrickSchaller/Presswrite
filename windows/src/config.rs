@@ -4,7 +4,9 @@
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
-pub const DEFAULT_MODEL: &str = "ggml-large-v3-turbo-q8_0.bin";
+pub const DEFAULT_MODEL: &str = "parakeet-tdt-0.6b-v2-int8";
+/// Silero voice detection, in the models folder.
+pub const VAD_MODEL: &str = "silero_vad_v4.onnx";
 
 pub const TEMPLATE: &str = r#"# Presswrite settings. Save this file, then choose "Reload Settings" from the tray menu.
 
@@ -13,19 +15,20 @@ pub const TEMPLATE: &str = r#"# Presswrite settings. Save this file, then choose
 # CapsLock and the Right* keys are dedicated to dictation while Presswrite runs.
 shortcut = "Ctrl+Shift+Space"
 
-# A whisper.cpp model file. A bare file name is looked up in the "models" folder next to Presswrite.exe.
-# ggml-large-v3-turbo-q8_0.bin is the most accurate and wants a GPU.
-# ggml-small.en-q8_0.bin is a good CPU-only choice.
-model = "ggml-large-v3-turbo-q8_0.bin"
+# The speech model: a name in the "models" folder next to Presswrite.exe, or a full path.
+# parakeet-tdt-0.6b-v2-int8 (a folder) is English only, accurate, and fast on any recent CPU.
+# Whisper models are .bin files, such as ggml-large-v3-turbo-q8_0.bin. Without a separate
+# graphics card they're much slower, but they take spelling hints from vocabulary below.
+model = "parakeet-tdt-0.6b-v2-int8"
 
-# Use the graphics card when this build supports it. Set to false to force the CPU.
+# Whisper only: use the graphics card when this build supports it. Set to false to force the CPU.
 use_gpu = true
 
-# 1 is fastest. 5 searches more alternatives and can fix a word or two at a small cost in time.
+# Whisper only: 1 is fastest. 5 searches more alternatives and can fix a word or two.
 beam_size = 5
 
-# Spelling hints and fixes, separated by commas or new lines.
-# A plain term helps Whisper spell it. Write "heard -> correct" for a recurring mistake.
+# Spelling fixes, separated by commas or new lines. Write "heard -> correct" for a recurring
+# mistake. With Whisper, a plain term also helps it spell that word.
 vocabulary = """
 Wispr Flow, Claude Code, agentic coding, pull request, deployment, rollback,
 Trace Gains -> TraceGains, Trayskine's -> TraceGains
