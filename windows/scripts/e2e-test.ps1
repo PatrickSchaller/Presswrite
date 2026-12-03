@@ -6,7 +6,8 @@ land in a text box.
 
 .DESCRIPTION
 Covers hold-to-talk, the clipboard being restored, a quick tap being thrown
-away, Escape cancelling, and double-tap hands-free mode.
+away, Escape cancelling, double-tap hands-free mode, and holding a side mouse
+button with an image on the clipboard.
 
 Presswrite runs with its own settings and log in a temporary folder, so yours
 aren't touched. Quit Presswrite first if it's running. Don't use the keyboard
@@ -41,7 +42,7 @@ $output = Join-Path $work 'textbox.txt'
 $useGpu = if ($Gpu) { 'true' } else { 'false' }
 # A TOML literal string ('...') keeps the backslashes in a Windows path.
 [IO.File]::WriteAllText((Join-Path $work 'Presswrite\config.toml'),
-    "shortcut = `"Ctrl+Shift+Space`"`nmodel = '$Model'`nuse_gpu = $useGpu`n")
+    "shortcut = `"Ctrl+Shift+Space`"`nmouse_shortcut = `"Mouse4`"`nmodel = '$Model'`nuse_gpu = $useGpu`n")
 
 # The text box runs in its own process, like any app you'd dictate into.
 # It saves its text to a file a few times a second so this script can read it.
@@ -120,6 +121,10 @@ function Last-Delivery {
     (Select-String -LiteralPath $log -SimpleMatch 'after release' | Select-Object -Last 1).Line
 }
 function Step([string] $name) { Write-Host "-- $name" }
+# The Windows Forms clipboard needs a single-threaded apartment, so it runs in a child process.
+function Invoke-Sta([string] $command) {
+    & (Get-Process -Id $PID).Path -NoProfile -STA -Command "Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $command"
+}
 
 $app = $null
 $form = $null
@@ -189,6 +194,19 @@ try {
     Wait-Until { (Log-Count 'after release') -ge 2 } 120 'the hands-free dictation'
     if ((Last-Delivery) -notmatch 'Inserted') { throw "Not inserted: $(Last-Delivery)" }
     Wait-Until { (Box-Count) -ge 2 } 5 "'$Expect' twice in the text box"
+
+    Step 'Hold the side mouse button, with an image on the clipboard'
+    Invoke-Sta '$image = New-Object System.Drawing.Bitmap 8, 8; $image.SetPixel(1, 1, [System.Drawing.Color]::Red); [System.Windows.Forms.Clipboard]::SetImage($image)'
+    Focus-TextBox
+    [E2E.User32]::mouse_event(0x80, 0, 0, 1, [UIntPtr]::Zero)   # XBUTTON1 down
+    Start-Sleep -Seconds $HoldSeconds
+    [E2E.User32]::mouse_event(0x100, 0, 0, 1, [UIntPtr]::Zero)  # XBUTTON1 up
+    Wait-Until { (Log-Count 'after release') -ge 3 } 120 'the mouse dictation'
+    if ((Last-Delivery) -notmatch 'Inserted') { throw "Not inserted: $(Last-Delivery)" }
+    Wait-Until { (Box-Count) -ge 3 } 5 "'$Expect' three times in the text box"
+    Start-Sleep -Milliseconds 1500
+    $restored = Invoke-Sta '[System.Windows.Forms.Clipboard]::ContainsImage()'
+    if ("$restored".Trim() -ne 'True') { throw "The image on the clipboard wasn't restored" }
 
     Write-Host ''
     Write-Host 'PASSED. The text box holds:'

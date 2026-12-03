@@ -13,7 +13,18 @@ pub const TEMPLATE: &str = r#"# Presswrite settings. Save this file, then choose
 # Hold to talk, release to insert. Double-tap to keep listening, then tap to stop.
 # Examples: "Ctrl+Shift+Space", "Ctrl+Alt+Space", "F13", "CapsLock", "RightCtrl", "RightAlt".
 # CapsLock and the Right* keys are dedicated to dictation while Presswrite runs.
+# Easiest to set from the tray menu: Keyboard Shortcut...
 shortcut = "Ctrl+Shift+Space"
+
+# Optional mouse button that works the same way, alongside the keyboard shortcut.
+# "Mouse4" and "Mouse5" are the side buttons (usually Back and Forward), "MiddleClick" the wheel.
+# Left and right clicks need a modifier, like "Ctrl+LeftClick". Empty turns it off.
+# Easiest to set from the tray menu: Mouse Shortcut...
+mouse_shortcut = ""
+
+# The microphone, by name. Empty uses the Windows default input device.
+# Easiest to choose from the tray menu: Microphone.
+microphone = ""
 
 # The speech model: a name in the "models" folder next to Presswrite.exe, or a full path.
 # parakeet-tdt-0.6b-v2-int8 (a folder) is English only, accurate, and fast on any recent CPU.
@@ -45,6 +56,8 @@ trailing_space = true
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub shortcut: String,
+    pub mouse_shortcut: String,
+    pub microphone: String,
     pub model: String,
     pub use_gpu: bool,
     pub beam_size: i32,
@@ -57,6 +70,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             shortcut: "Ctrl+Shift+Space".into(),
+            mouse_shortcut: String::new(),
+            microphone: String::new(),
             model: DEFAULT_MODEL.into(),
             use_gpu: true,
             beam_size: 5,
@@ -97,6 +112,32 @@ impl Config {
     }
 }
 
+/// Sets `key = "value"` in the settings file's text, keeping everything else,
+/// comments included. Adds the line if the setting isn't there.
+pub fn set_value(text: &str, key: &str, value: &str) -> String {
+    let line = format!("{key} = {}", toml::Value::String(value.into()));
+    let mut found = false;
+    let mut lines: Vec<String> = text
+        .lines()
+        .map(|current| {
+            let setting = current.trim_start();
+            let is_key = setting
+                .strip_prefix(key)
+                .is_some_and(|rest| rest.trim_start().starts_with('='));
+            if is_key && !found {
+                found = true;
+                line.clone()
+            } else {
+                current.to_string()
+            }
+        })
+        .collect();
+    if !found {
+        lines.push(line);
+    }
+    lines.join("\n") + "\n"
+}
+
 pub fn resolve_model(model: &str, app_folder: &Path) -> PathBuf {
     let path = PathBuf::from(model);
     if path.is_absolute() {
@@ -127,6 +168,31 @@ mod tests {
     fn accepts_byte_order_mark() {
         let config = Config::parse("\u{feff}beam_size = 1\n").unwrap();
         assert_eq!(config.beam_size, 1);
+    }
+
+    #[test]
+    fn sets_one_value_and_keeps_the_rest() {
+        let text =
+            "# Examples: shortcut = \"F13\"\nshortcut = \"Ctrl+Shift+Space\"\nmodel = \"m\"\n";
+        let changed = set_value(text, "shortcut", "Alt+D");
+        assert_eq!(
+            changed,
+            "# Examples: shortcut = \"F13\"\nshortcut = \"Alt+D\"\nmodel = \"m\"\n"
+        );
+        let added = set_value(&changed, "mouse_shortcut", "Mouse4");
+        assert!(added.ends_with("mouse_shortcut = \"Mouse4\"\n"));
+        assert_eq!(Config::parse(&added).unwrap().mouse_shortcut, "Mouse4");
+        // A microphone name with quotes stays valid TOML.
+        let quoted = set_value("", "microphone", "Mic \"Pro\" (USB)");
+        assert_eq!(
+            Config::parse(&quoted).unwrap().microphone,
+            "Mic \"Pro\" (USB)"
+        );
+        // A key that only starts the same way isn't touched.
+        assert_eq!(
+            set_value("shortcut_extra = 1\n", "shortcut", "F13"),
+            "shortcut_extra = 1\nshortcut = \"F13\"\n"
+        );
     }
 
     #[test]

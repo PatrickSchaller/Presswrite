@@ -13,9 +13,9 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
-    GetSystemMetrics, HICON, ICONINFO, MF_DISABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
-    PostMessageW, SM_CXSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
+    GetSystemMetrics, HICON, HMENU, ICONINFO, MF_CHECKED, MF_DISABLED, MF_GRAYED, MF_POPUP,
+    MF_SEPARATOR, MF_STRING, PostMessageW, SM_CXSMICON, SetForegroundWindow, TPM_BOTTOMALIGN,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -94,12 +94,16 @@ impl Drop for Tray {
 
 pub enum Item {
     Label(String),
+    /// A command id, its text, and whether it's enabled.
     Command(usize, String, bool),
+    /// A command id, its text, and whether it has a check mark.
+    Check(usize, String, bool),
+    Submenu(String, Vec<Item>),
     Separator,
 }
 
-/// Shows the menu at the pointer and returns the chosen command, if any.
-pub fn show_menu(window: HWND, items: &[Item]) -> Option<usize> {
+/// Builds a menu. Destroying it also destroys its submenus.
+fn build(items: &[Item]) -> HMENU {
     unsafe {
         let menu = CreatePopupMenu();
         for item in items {
@@ -120,11 +124,30 @@ pub fn show_menu(window: HWND, items: &[Item]) -> Option<usize> {
                     };
                     AppendMenuW(menu, flags, *id, wide(text).as_ptr());
                 }
+                Item::Check(id, text, checked) => {
+                    let flags = if *checked {
+                        MF_STRING | MF_CHECKED
+                    } else {
+                        MF_STRING
+                    };
+                    AppendMenuW(menu, flags, *id, wide(text).as_ptr());
+                }
+                Item::Submenu(text, items) => {
+                    AppendMenuW(menu, MF_POPUP, build(items) as usize, wide(text).as_ptr());
+                }
                 Item::Separator => {
                     AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
                 }
             }
         }
+        menu
+    }
+}
+
+/// Shows the menu at the pointer and returns the chosen command, if any.
+pub fn show_menu(window: HWND, items: &[Item]) -> Option<usize> {
+    unsafe {
+        let menu = build(items);
         let mut point = POINT { x: 0, y: 0 };
         GetCursorPos(&mut point);
         // Required so the menu closes when you click elsewhere.

@@ -38,9 +38,20 @@ pub fn test_audio() -> Option<std::path::PathBuf> {
 /// The most recent buffer's RMS level, stored as `f32` bits for the overlay.
 pub type Level = Arc<AtomicU32>;
 
+/// The names of the microphones Windows knows about, for the tray menu.
+pub fn microphones() -> Vec<String> {
+    cpal::default_host()
+        .input_devices()
+        .map(|devices| devices.map(|device| device.to_string()).collect())
+        .unwrap_or_default()
+}
+
+/// Starts recording from the microphone named `microphone`, or the Windows
+/// default input device when that's empty or no longer connected.
 pub fn start(
     id: u64,
     engine: &Engine,
+    microphone: &str,
     vocabulary: Arc<Vocabulary>,
     cancel: Arc<AtomicBool>,
     level: Level,
@@ -49,16 +60,31 @@ pub fn start(
         return play_file(&path, id, engine, vocabulary, cancel, level);
     }
     let host = cpal::default_host();
-    let device = host
-        .default_input_device()
-        .ok_or("No microphone found. Check Sound settings.")?;
+    let chosen = if microphone.is_empty() {
+        None
+    } else {
+        host.input_devices()
+            .ok()
+            .and_then(|mut devices| devices.find(|device| device.to_string() == microphone))
+    };
+    let missing = if !microphone.is_empty() && chosen.is_none() {
+        format!(" · {microphone} isn’t connected, so using the default")
+    } else {
+        String::new()
+    };
+    let device = match chosen {
+        Some(device) => device,
+        None => host
+            .default_input_device()
+            .ok_or("No microphone found. Check Sound settings.")?,
+    };
     let supported = device
         .default_input_config()
         .map_err(|e| format!("The microphone isn’t available: {e}"))?;
     let format = supported.sample_format();
     let config: StreamConfig = supported.into();
     let description = format!(
-        "{device} · {} Hz · {} ch · {format:?}",
+        "{device} · {} Hz · {} ch · {format:?}{missing}",
         config.sample_rate, config.channels
     );
     engine.begin(id, config.sample_rate, vocabulary, cancel);

@@ -3,7 +3,8 @@
 //!
 //! Threads:
 //! - main: the window message loop, tray menu, overlay and app state (`app`)
-//! - keyboard hook: watches for the shortcut and Escape (`hook`)
+//! - hooks: watch for the keyboard and mouse shortcuts and Escape, and record
+//!   new shortcuts for the picker (`hook`)
 //! - audio: cpal's capture callback forwards samples to the speech engine (`audio`)
 //! - speech: Whisper on its own thread (`presswrite::engine`)
 //! - a short-lived thread per paste, so waiting never blocks the UI (`insert`)
@@ -17,6 +18,7 @@ mod crash;
 mod hook;
 mod insert;
 mod overlay;
+mod picker;
 mod tray;
 mod util;
 
@@ -29,8 +31,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 pub use app::run;
 
 pub enum AppEvent {
-    ShortcutPressed(f64),
-    ShortcutReleased(f64),
+    ShortcutPressed(presswrite::gesture::Source, f64),
+    ShortcutReleased(presswrite::gesture::Source, f64),
+    /// The shortcut picker's recording: how the shortcut is written in the
+    /// settings file, or why it can't be used.
+    Recorded(Result<String, String>),
+    /// A button in the shortcut picker was clicked, or it was closed.
+    Picked(picker::Choice),
     CancelPressed,
     /// Modifiers were part of a swallowed shortcut. Send a harmless key so
     /// releasing them alone doesn't open the menu bar or Start, or switch the

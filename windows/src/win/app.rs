@@ -2,15 +2,17 @@
 //! press → listen → release → transcribe → insert, with Escape to cancel.
 
 use super::audio::{self, Level, Microphone};
+use super::hook::Record;
 use super::insert::{self, Target};
 use super::overlay::Overlay;
+use super::picker::{Choice, Kind, Picker};
 use super::tray::{self, Item, Look, Tray};
 use super::util::{app_folder, config_path, inform, log, log_path, open, warn, wide};
 use super::{AppEvent, EVENTS, MAIN_WINDOW, WM_APP_EVENT, hook};
-use presswrite::config::{Config, VAD_MODEL};
+use presswrite::config::{Config, TEMPLATE, VAD_MODEL, set_value};
 use presswrite::engine::{self, Engine, MAX_SECONDS, Settings, Transcript};
-use presswrite::gesture::{Action, Gesture, Source};
-use presswrite::shortcut::Shortcut;
+use presswrite::gesture::{Action, Gesture};
+use presswrite::shortcut::{MouseShortcut, Shortcut};
 use presswrite::vocabulary::Vocabulary;
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
@@ -18,7 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
+    ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
@@ -42,6 +44,10 @@ const RELOAD_SETTINGS: usize = 3;
 const OPEN_MODELS: usize = 4;
 const QUIT: usize = 5;
 const OPEN_LOG: usize = 6;
+const KEYBOARD_SHORTCUT: usize = 7;
+const MOUSE_SHORTCUT: usize = 8;
+/// The microphone menu: this is "Windows default", and the devices follow.
+const MICROPHONE: usize = 100;
 
 #[derive(PartialEq, Eq)]
 enum Phase {
@@ -57,6 +63,8 @@ struct Take {
     target: Option<Target>,
     phase: Phase,
     released: Option<Instant>,
+    /// The clipboard from when you pressed the shortcut, to put back.
+    clipboard: insert::Saved,
 }
 
 enum Model {
@@ -67,9 +75,15 @@ enum Model {
 
 struct App {
     window: HWND,
+    instance: HINSTANCE,
     events: Receiver<AppEvent>,
     config: Config,
     shortcut: Shortcut,
+    mouse: Option<MouseShortcut>,
+    /// The shortcut picker, while it's open.
+    picker: Option<Picker>,
+    /// The microphones listed in the menu last time it opened.
+    microphones: Vec<String>,
     vocabulary: Arc<Vocabulary>,
     engine: Engine,
     model: Model,
@@ -141,11 +155,18 @@ pub fn run() {
         problems.push(format!("{error}\n\nPresswrite is using Ctrl+Shift+Space until you fix the shortcut in Settings."));
         Shortcut::parse("Ctrl+Shift+Space").unwrap()
     });
+    let mouse = parse_mouse(&config.mouse_shortcut).unwrap_or_else(|error| {
+        problems.push(format!(
+            "{error}\n\nThe mouse shortcut is off until you fix it in Settings."
+        ));
+        None
+    });
     if let Err(error) = hook::start() {
         warn(&error);
         return;
     }
     hook::set_shortcut(shortcut.clone());
+    hook::set_mouse_shortcut(mouse.clone());
     if let Some(path) = audio::test_audio() {
         log(&format!(
             "Test mode: audio comes from {} and simulated keys work",
@@ -191,10 +212,14 @@ pub fn run() {
 
     let mut app = App {
         window,
+        instance,
         events,
         vocabulary: Arc::new(Vocabulary::new(&config.vocabulary)),
         config,
         shortcut,
+        mouse,
+        picker: None,
+        microphones: Vec::new(),
         engine: Engine::start(|event| super::post(AppEvent::Engine(event))),
         model: Model::Loading,
         loaded: None,
@@ -280,7 +305,7 @@ fn drain(window: HWND) {
 }
 
 fn show_menu(window: HWND) {
-    let Some(items) = with_app(|app| app.menu()) else {
+    let Some(items) = with_app(App::menu) else {
         return;
     };
     let Some(command) = tray::show_menu(window, &items) else {
@@ -295,7 +320,7 @@ impl App {
     /// Returns a problem to show in a message box, if any.
     fn handle(&mut self, event: AppEvent) -> Option<String> {
         match event {
-            AppEvent::ShortcutPressed(time) => {
+            AppEvent::ShortcutPressed(source, time) => {
                 // Ignore the shortcut while the previous dictation is still being typed out.
                 if self
                     .take
@@ -304,16 +329,16 @@ impl App {
                 {
                     return None;
                 }
-                let action = self.gesture.press(Source::Keyboard, time);
+                let action = self.gesture.press(source, time);
                 self.apply(action);
             }
-            AppEvent::ShortcutReleased(time) => {
+            AppEvent::ShortcutReleased(source, time) => {
                 if self
                     .take
                     .as_ref()
                     .is_some_and(|t| t.phase == Phase::Listening)
                 {
-                    let action = self.gesture.release(Source::Keyboard, time);
+                    let action = self.gesture.release(source, time);
                     self.apply(action);
                 }
             }
@@ -334,6 +359,12 @@ impl App {
                 }
             }
             AppEvent::MaskMenuKey => insert::send_menu_mask(),
+            AppEvent::Recorded(result) => {
+                if let Some(picker) = self.picker.as_mut() {
+                    picker.recorded(result);
+                }
+            }
+            AppEvent::Picked(choice) => return self.picked(choice),
             AppEvent::Engine(engine::Event::Loaded { seconds, summary }) => {
                 log(&format!("Speech model ready in {seconds:.1} s · {summary}"));
                 self.model = Model::Ready;
@@ -342,7 +373,7 @@ impl App {
                     self.announced = true;
                     if self.take.is_none() {
                         self.overlay.flash(
-                            &format!("Presswrite is ready · hold {} to talk", self.shortcut.label),
+                            &format!("Presswrite is ready · hold {} to talk", self.hold_hint()),
                             3500,
                         );
                     }
@@ -431,9 +462,11 @@ impl App {
         let cancel = Arc::new(AtomicBool::new(false));
         let target = Target::current();
         self.level.store(0, Ordering::Relaxed);
+        let clipboard = insert::save_clipboard(self.config.restore_clipboard);
         match audio::start(
             id,
             &self.engine,
+            &self.config.microphone,
             self.vocabulary.clone(),
             cancel.clone(),
             self.level.clone(),
@@ -451,6 +484,7 @@ impl App {
                     target,
                     phase: Phase::Listening,
                     released: None,
+                    clipboard,
                 });
                 hook::arm_cancel(true);
                 unsafe { SetTimer(self.window, TIMER_LIMIT, (MAX_SECONDS * 1000) as u32, None) };
@@ -516,7 +550,7 @@ impl App {
                 if self.config.trailing_space {
                     text.push(' ');
                 }
-                insert::deliver(id, text, take.target, self.config.restore_clipboard);
+                insert::deliver(id, text, take.target, take.clipboard.clone());
                 self.last_text = Some(transcript.text);
             }
             Err(error) => {
@@ -561,7 +595,7 @@ impl App {
         log(&format!(
             "Loading {}{whisper} · shortcut {}",
             settings.model.display(),
-            self.shortcut.label
+            self.hold_hint()
         ));
         self.model = Model::Loading;
         self.loaded = Some(settings.clone());
@@ -572,7 +606,7 @@ impl App {
         match &self.model {
             Model::Loading => "Loading the speech model…".into(),
             Model::Failed(_) => "Speech model unavailable".into(),
-            Model::Ready => format!("Ready · hold {} to talk", self.shortcut.label),
+            Model::Ready => format!("Ready · hold {} to talk", self.hold_hint()),
         }
     }
 
@@ -586,7 +620,22 @@ impl App {
         self.tray.set(look, &tip);
     }
 
-    fn menu(&self) -> Vec<Item> {
+    fn menu(&mut self) -> Vec<Item> {
+        self.microphones = audio::microphones();
+        let current = &self.config.microphone;
+        let mut microphones = vec![Item::Check(
+            MICROPHONE,
+            "Windows Default".into(),
+            current.is_empty(),
+        )];
+        microphones.extend(self.microphones.iter().enumerate().map(|(index, name)| {
+            // A single & would underline the next letter in a menu.
+            Item::Check(
+                MICROPHONE + 1 + index,
+                name.replace('&', "&&"),
+                name == current,
+            )
+        }));
         let mut items = vec![Item::Label(self.status())];
         if let Some(result) = &self.last_result {
             items.push(Item::Label(result.clone()));
@@ -598,6 +647,10 @@ impl App {
                 "Copy Last Dictation".into(),
                 self.last_text.is_some(),
             ),
+            Item::Command(KEYBOARD_SHORTCUT, "Keyboard Shortcut…".into(), true),
+            Item::Command(MOUSE_SHORTCUT, "Mouse Shortcut…".into(), true),
+            Item::Submenu("Microphone".into(), microphones),
+            Item::Separator,
             Item::Command(OPEN_SETTINGS, "Open Settings…".into(), true),
             Item::Command(
                 RELOAD_SETTINGS,
@@ -635,6 +688,14 @@ impl App {
                 open(None, &folder);
             }
             OPEN_LOG => open(Some("notepad.exe"), &log_path()),
+            KEYBOARD_SHORTCUT => self.pick(Kind::Keyboard),
+            MOUSE_SHORTCUT => self.pick(Kind::Mouse),
+            MICROPHONE => return self.save_setting("microphone", ""),
+            _ if command > MICROPHONE => {
+                if let Some(name) = self.microphones.get(command - MICROPHONE - 1).cloned() {
+                    return self.save_setting("microphone", &name);
+                }
+            }
             QUIT => {
                 self.end_take(true);
                 unsafe { PostQuitMessage(0) };
@@ -657,18 +718,96 @@ impl App {
                 return Some(format!("Presswrite kept its previous settings.\n\n{error}"));
             }
         };
+        let mouse = match parse_mouse(&config.mouse_shortcut) {
+            Ok(mouse) => mouse,
+            Err(error) => {
+                return Some(format!("Presswrite kept its previous settings.\n\n{error}"));
+            }
+        };
         hook::set_shortcut(shortcut.clone());
+        hook::set_mouse_shortcut(mouse.clone());
         self.gesture.reset();
         self.vocabulary = Arc::new(Vocabulary::new(&config.vocabulary));
         self.shortcut = shortcut;
+        self.mouse = mouse;
         self.config = config;
         self.load_model();
         self.refresh_tray();
         self.overlay.flash(
-            &format!("Settings reloaded · hold {} to talk", self.shortcut.label),
+            &format!("Settings reloaded · hold {} to talk", self.hold_hint()),
             2500,
         );
         None
+    }
+
+    /// "Ctrl+Shift+Space", or "Ctrl+Shift+Space or Mouse4".
+    fn hold_hint(&self) -> String {
+        match &self.mouse {
+            Some(mouse) => format!("{} or {}", self.shortcut.label, mouse.label),
+            None => self.shortcut.label.clone(),
+        }
+    }
+
+    /// Opens the shortcut picker. Dictation is off while it's open.
+    fn pick(&mut self, kind: Kind) {
+        if let Some(picker) = self.picker.as_ref().filter(|picker| picker.kind == kind) {
+            picker.bring_to_front();
+            return;
+        }
+        self.end_take(true);
+        self.overlay.hide();
+        self.gesture.reset();
+        let current = match kind {
+            Kind::Keyboard => self.shortcut.label.clone(),
+            Kind::Mouse => self
+                .mouse
+                .as_ref()
+                .map_or_else(|| "Off".into(), |mouse| mouse.label.clone()),
+        };
+        self.picker = None; // Closes one that's already open.
+        self.picker = Some(Picker::open(self.instance, kind, &current));
+        hook::record(match kind {
+            Kind::Keyboard => Record::Keyboard,
+            Kind::Mouse => Record::Mouse,
+        });
+    }
+
+    fn picked(&mut self, choice: Choice) -> Option<String> {
+        let picker = self.picker.take()?;
+        hook::record(Record::Off);
+        let key = match picker.kind {
+            Kind::Keyboard => "shortcut",
+            Kind::Mouse => "mouse_shortcut",
+        };
+        let value = match (choice, picker.kind) {
+            (Choice::Save, _) => picker.selection.clone()?,
+            (Choice::Reset, Kind::Keyboard) => "Ctrl+Shift+Space".into(),
+            (Choice::Reset, Kind::Mouse) => String::new(),
+            (Choice::Cancel, _) => return None,
+        };
+        drop(picker);
+        self.save_setting(key, &value)
+    }
+
+    /// Changes one setting in the settings file, keeping your comments and
+    /// other settings, then applies it.
+    fn save_setting(&mut self, key: &str, value: &str) -> Option<String> {
+        let path = config_path();
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|_| TEMPLATE.into());
+        if let Err(error) = std::fs::write(&path, set_value(&text, key, value)) {
+            return Some(format!("Presswrite couldn’t save its settings.\n\n{error}"));
+        }
+        log(&format!("Set {key} to \"{value}\""));
+        self.reload()
+    }
+}
+
+/// The mouse shortcut, or None when the setting is empty.
+fn parse_mouse(text: &str) -> Result<Option<MouseShortcut>, String> {
+    if text.trim().is_empty() {
+        Ok(None)
+    } else {
+        MouseShortcut::parse(text).map(Some)
     }
 }
 

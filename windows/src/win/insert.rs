@@ -13,19 +13,24 @@
 use super::{AppEvent, MAIN_WINDOW, post, util::wide};
 use std::ffi::c_void;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HWND};
 use windows_sys::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
 };
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
-    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+    GetClipboardFormatNameW, GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW,
+    SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
-use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
+use windows_sys::Win32::System::Ole::{
+    CF_BITMAP, CF_DSPBITMAP, CF_DSPENHMETAFILE, CF_DSPMETAFILEPICT, CF_ENHMETAFILE, CF_GDIOBJFIRST,
+    CF_GDIOBJLAST, CF_METAFILEPICT, CF_OWNERDISPLAY, CF_PALETTE, CF_UNICODETEXT,
+};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -104,28 +109,47 @@ impl Target {
     }
 }
 
+/// The clipboard as it was when you pressed the shortcut. Taken on a
+/// background thread while you talk, so pasting isn't held up by copying a
+/// large image or spreadsheet. `None` inside means restoring is off.
+pub type Saved = Arc<OnceLock<Option<Arc<Snapshot>>>>;
+
+/// Starts saving the clipboard, if `restore_clipboard` is on.
+pub fn save_clipboard(restore_clipboard: bool) -> Saved {
+    let saved: Saved = Arc::default();
+    if restore_clipboard {
+        let slot = saved.clone();
+        std::thread::spawn(move || {
+            let _ = slot.set(Snapshot::take().map(Arc::new));
+        });
+    } else {
+        let _ = saved.set(None);
+    }
+    saved
+}
+
 /// Inserts on a background thread and reports back with `AppEvent::Delivered`.
-pub fn deliver(id: u64, text: String, target: Option<Target>, restore_clipboard: bool) {
+pub fn deliver(id: u64, text: String, target: Option<Target>, saved: Saved) {
     std::thread::spawn(move || {
-        let (message, restore) = insert(&text, target, restore_clipboard);
+        let (message, restore) = insert(&text, target, &saved);
         let at = Instant::now();
         if let Some((previous, ours)) = restore {
             // Give the app time to read the clipboard before putting yours back,
             // and leave it alone if anything else has written to it since.
             std::thread::sleep(Duration::from_millis(800));
             if unsafe { GetClipboardSequenceNumber() } == ours {
-                write_clipboard_text(&previous);
+                previous.restore();
             }
         }
         post(AppEvent::Delivered { id, message, at });
     });
 }
 
-/// The clipboard text to put back after pasting, and the clipboard's
-/// sequence number right after the dictation was written to it.
-type Restore = Option<(String, u32)>;
+/// The clipboard to put back after pasting, and the clipboard's sequence
+/// number right after the dictation was written to it.
+type Restore = Option<(Arc<Snapshot>, u32)>;
 
-fn insert(text: &str, target: Option<Target>, restore_clipboard: bool) -> (String, Restore) {
+fn insert(text: &str, target: Option<Target>, saved: &Saved) -> (String, Restore) {
     let Some(target) = target else {
         return (copy_only(text, "No text field was focused"), None);
     };
@@ -145,11 +169,19 @@ fn insert(text: &str, target: Option<Target>, restore_clipboard: bool) -> (Strin
         return (copy_only(text, "Window changed"), None);
     }
 
-    let previous = if restore_clipboard {
-        read_clipboard_text()
-    } else {
-        None
-    };
+    // Saving a big clipboard can take a moment: wait rather than compete for it.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while saved.get().is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let previous = match saved.get() {
+        Some(None) => None, // Restoring is off.
+        // Saved while you talked, and nothing has changed the clipboard since.
+        Some(Some(snapshot)) if snapshot.is_current() => Some(snapshot.clone()),
+        // Still saving, or changed since: save it now.
+        _ => Snapshot::take().map(Arc::new),
+    }
+    .filter(|snapshot| !snapshot.formats.is_empty());
     if !write_clipboard_text(text) {
         return ("Clipboard busy · try again".into(), None);
     }
@@ -298,60 +330,155 @@ fn open_clipboard() -> bool {
     false
 }
 
-pub fn read_clipboard_text() -> Option<String> {
-    unsafe {
-        if IsClipboardFormatAvailable(CF_UNICODETEXT as u32) == 0 || !open_clipboard() {
-            return None;
-        }
-        let handle = GetClipboardData(CF_UNICODETEXT as u32);
-        let mut text = None;
-        if !handle.is_null() {
-            let data = GlobalLock(handle) as *const u16;
-            if !data.is_null() {
-                // Another app wrote this, so don't trust it to end in a zero.
-                let all = std::slice::from_raw_parts(data, GlobalSize(handle) / 2);
-                let length = all.iter().position(|&c| c == 0).unwrap_or(all.len());
-                text = Some(String::from_utf16_lossy(&all[..length]));
-                GlobalUnlock(handle);
+/// Everything on the clipboard: text, images, files, rich text, and any
+/// other format kept in memory. Formats held as GDI handles (old-style
+/// bitmaps and metafiles) are skipped; Windows recreates a bitmap from its
+/// DIB form.
+pub struct Snapshot {
+    formats: Vec<(u32, Vec<u8>)>,
+    sequence: u32,
+}
+
+/// Formats past this many bytes in total are left out, so a huge copy
+/// can't use up memory. The text is usually among the formats that fit.
+const SNAPSHOT_LIMIT: usize = 64 << 20;
+
+impl Snapshot {
+    pub fn take() -> Option<Self> {
+        unsafe {
+            let sequence = GetClipboardSequenceNumber();
+            if !open_clipboard() {
+                return None;
             }
+            let mut formats = Vec::new();
+            let mut total = 0;
+            let mut format = 0;
+            loop {
+                format = EnumClipboardFormats(format);
+                if format == 0 {
+                    break;
+                }
+                if !in_memory(format) || refers_to_source(format) {
+                    continue;
+                }
+                let handle = GetClipboardData(format);
+                if handle.is_null() {
+                    continue;
+                }
+                let size = GlobalSize(handle);
+                if size == 0 || total + size > SNAPSHOT_LIMIT {
+                    continue;
+                }
+                let data = GlobalLock(handle) as *const u8;
+                if data.is_null() {
+                    continue;
+                }
+                formats.push((format, std::slice::from_raw_parts(data, size).to_vec()));
+                GlobalUnlock(handle);
+                total += size;
+            }
+            CloseClipboard();
+            Some(Self { formats, sequence })
         }
-        CloseClipboard();
-        text
     }
+
+    /// Nothing has written to the clipboard since this was taken.
+    fn is_current(&self) -> bool {
+        unsafe { GetClipboardSequenceNumber() == self.sequence }
+    }
+
+    fn restore(&self) -> bool {
+        unsafe {
+            if !open_clipboard() {
+                return false;
+            }
+            EmptyClipboard();
+            for (format, data) in &self.formats {
+                set_bytes(*format, data);
+            }
+            exclude_from_history();
+            CloseClipboard();
+            true
+        }
+    }
+}
+
+/// OLE's own formats point back at the app that copied, rather than holding
+/// the data, so they aren't put back. The text, image and file formats are.
+fn refers_to_source(format: u32) -> bool {
+    if format < 0xC000 {
+        return false; // Only registered formats have names.
+    }
+    let mut name = [0u16; 64];
+    let length = unsafe { GetClipboardFormatNameW(format, name.as_mut_ptr(), name.len() as i32) };
+    let name = String::from_utf16_lossy(&name[..length.max(0) as usize]);
+    [
+        "DataObject",
+        "Ole Private Data",
+        "Embed Source",
+        "Link Source",
+        "Object Descriptor",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
+}
+
+/// Clipboard formats stored as memory rather than GDI handles.
+fn in_memory(format: u32) -> bool {
+    !matches!(
+        format as u16,
+        CF_BITMAP
+            | CF_METAFILEPICT
+            | CF_PALETTE
+            | CF_ENHMETAFILE
+            | CF_OWNERDISPLAY
+            | CF_DSPBITMAP
+            | CF_DSPMETAFILEPICT
+            | CF_DSPENHMETAFILE
+            | CF_GDIOBJFIRST..=CF_GDIOBJLAST
+    )
 }
 
 /// Writes text and asks Windows to keep it out of clipboard history and
 /// cloud sync, so dictations don't pile up in Win+V.
 pub fn write_clipboard_text(text: &str) -> bool {
+    let bytes: Vec<u8> = wide(text).iter().flat_map(|c| c.to_le_bytes()).collect();
     unsafe {
         if !open_clipboard() {
             return false;
         }
         EmptyClipboard();
-        let ok = set_data(CF_UNICODETEXT as u32, &wide(text)) && {
-            let exclude = RegisterClipboardFormatW(
-                wide("ExcludeClipboardContentFromMonitorProcessing").as_ptr(),
-            );
-            let history = RegisterClipboardFormatW(wide("CanIncludeInClipboardHistory").as_ptr());
-            let cloud = RegisterClipboardFormatW(wide("CanUploadToCloudClipboard").as_ptr());
-            set_data(exclude, &[0u16]);
-            set_data(history, &[0u16, 0]); // DWORD 0
-            set_data(cloud, &[0u16, 0]);
-            true
-        };
+        let ok = set_bytes(CF_UNICODETEXT as u32, &bytes);
+        if ok {
+            exclude_from_history();
+        }
         CloseClipboard();
         ok
     }
 }
 
-unsafe fn set_data(format: u32, data: &[u16]) -> bool {
+/// Asks Windows to keep the clipboard's contents out of clipboard history
+/// (Win+V) and cloud sync. Call with the clipboard open.
+unsafe fn exclude_from_history() {
     unsafe {
-        let bytes = std::mem::size_of_val(data);
-        let memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        let exclude =
+            RegisterClipboardFormatW(wide("ExcludeClipboardContentFromMonitorProcessing").as_ptr());
+        let history = RegisterClipboardFormatW(wide("CanIncludeInClipboardHistory").as_ptr());
+        let cloud = RegisterClipboardFormatW(wide("CanUploadToCloudClipboard").as_ptr());
+        set_bytes(exclude, &[0, 0]);
+        set_bytes(history, &[0; 4]); // DWORD 0
+        set_bytes(cloud, &[0; 4]);
+    }
+}
+
+/// Puts a copy of `data` on the open clipboard.
+unsafe fn set_bytes(format: u32, data: &[u8]) -> bool {
+    unsafe {
+        let memory = GlobalAlloc(GMEM_MOVEABLE, data.len().max(1));
         if memory.is_null() {
             return false;
         }
-        let pointer = GlobalLock(memory) as *mut u16;
+        let pointer = GlobalLock(memory) as *mut u8;
         if pointer.is_null() {
             GlobalFree(memory);
             return false;

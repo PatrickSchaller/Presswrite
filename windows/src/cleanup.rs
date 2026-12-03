@@ -34,11 +34,17 @@ static FILLERS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(?<![\w'-])(?:umm*|uhh*|erm)(?![\w'-])[, ]*").unwrap());
 static REPEATED_CONNECTOR: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"(?i)\b(and|the)\b(?:[,{HC}]+\1\b)+")).unwrap());
+/// Parakeet sometimes writes a short word and the acronym after it as one
+/// word: "theQA department". Names like TraceGains or iPhone don't match.
+static GLUED_ACRONYM: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(the|a|an|our|your|my|their|this|that|to|of|in|on|for|and|or|with|by|at|from)([A-Z]{2,}s?)\b").unwrap()
+});
 static SPACE_BEFORE_PUNCTUATION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\s+([,.!?])").unwrap());
 
 pub fn light(input: &str) -> String {
-    let mut text = WEEKDAY_CORRECTION.replace_all(input, "${1}").into_owned();
+    let text = GLUED_ACRONYM.replace_all(input, "$1 $2");
+    let mut text = WEEKDAY_CORRECTION.replace_all(&text, "${1}").into_owned();
     text = LEADING_FILLERS.replace_all(&text, "").into_owned();
     text = FILLERS.replace_all(&text, "").into_owned();
     // Collapse an adjacent repeated connector, but leave quoted text alone.
@@ -62,6 +68,26 @@ pub fn light(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::light;
+
+    #[test]
+    fn separates_a_glued_acronym() {
+        assert_eq!(
+            light("A current example would be theQA department's tool."),
+            "A current example would be the QA department's tool."
+        );
+        assert_eq!(
+            light("Call anAPI from ourPCs."),
+            "Call an API from our PCs."
+        );
+        // Names and words that only end in capitals stay as they are.
+        for kept in [
+            "See TraceGains on my iPhone.",
+            "The dataQA set.",
+            "Use theme colors.",
+        ] {
+            assert_eq!(light(kept), kept);
+        }
+    }
 
     // Same cases as Tests/CleanupChecks.swift.
     #[test]

@@ -67,16 +67,20 @@ Start `app\presswrite.exe`. A tray icon appears, and once the model loads you'll
 
 | Do this | What happens |
 | --- | --- |
-| Hold **Ctrl+Shift+Space**, talk, let go | The text goes in at your cursor |
+| Hold **Ctrl+Shift+Space** (or your mouse shortcut), talk, let go | The text goes in at your cursor |
 | Tap the shortcut quickly | Nothing. A tap is discarded. |
 | Double-tap the shortcut | Hands-free: keeps listening until you tap again |
 | Press **Escape** while listening or transcribing | Cancels |
+
+To change the shortcut, choose **Keyboard Shortcut…** from the tray menu, press the keys you want, and click **Save**. **Mouse Shortcut…** works the same way: click a side button (or the middle button) to dictate with it, alongside the keyboard shortcut. Presswrite swallows that button, so the side button no longer goes Back in your browser. A left or right click needs a modifier, like Ctrl+click. **Turn Off** removes the mouse shortcut.
 
 A dictation can run for up to 3 minutes. Long dictations are cut at natural pauses, and each section is transcribed in the background while you talk, so text arrives soon after you let go. Decoded alone, a section ends with a period and the next starts with a capital, even if you only paused mid-sentence. So Parakeet keeps the first 20 seconds in one piece (Whisper cuts after 10), and decodes the last 4 seconds before each cut again with the next section, joining the two at a pause where both decodes had context.
 
 The tray icon is cyan when ready, red while listening, amber while transcribing or loading, and grey if the model couldn't load. Windows 11 may tuck a new icon under the **^** arrow next to the clock. Drag it onto the taskbar to keep it in view. Right-click it for:
 
 - **Copy Last Dictation**
+- **Keyboard Shortcut…** and **Mouse Shortcut…**
+- **Microphone** lists your input devices. **Windows Default** follows Settings › System › Sound.
 - **Open Settings…** opens `%APPDATA%\Presswrite\config.toml` in Notepad.
 - **Reload Settings** applies your changes without restarting.
 - **Open Models Folder**
@@ -94,11 +98,13 @@ The `app` folder holds everything Presswrite needs, so you can move it anywhere.
 | Setting | Default | Notes |
 | --- | --- | --- |
 | `shortcut` | `"Ctrl+Shift+Space"` | Also accepts keys like `"F13"`, `"CapsLock"`, `"RightCtrl"` and `"RightAlt"`. Those keys then only do dictation. |
+| `mouse_shortcut` | `""` (off) | `"Mouse4"` and `"Mouse5"` are the side buttons, `"MiddleClick"` the wheel. Left and right clicks need a modifier: `"Ctrl+LeftClick"`. |
+| `microphone` | `""` | A microphone's name, as the tray menu lists it. Empty uses the Windows default. If it's unplugged, the default is used. |
 | `model` | `"parakeet-tdt-0.6b-v2-int8"` | A name in `models`, or a full path. A folder is a Parakeet model, a `.bin` file a Whisper model. |
 | `use_gpu` | `true` | Whisper only. Set `false` to force the CPU. |
 | `beam_size` | `5` | Whisper only. `1` is fastest. Higher values can fix a word or two. |
 | `vocabulary` | your work terms | `heard -> correct` fixes a recurring mistake. With Whisper, plain terms also help spelling. |
-| `restore_clipboard` | `true` | Puts your previous clipboard text back after pasting |
+| `restore_clipboard` | `true` | Puts what was on your clipboard back after pasting: text, images, files |
 | `trailing_space` | `true` | Adds a space so the next dictation doesn't run into this one |
 
 ### Models
@@ -113,7 +119,7 @@ To switch, download the model with `.\scripts\get-model.ps1 <name>` (for example
 
 ## How text gets in
 
-Presswrite puts the text on the clipboard and sends Ctrl+V to the window that was focused when you pressed the shortcut. Dictated text is kept out of clipboard history (Win+V) and cloud clipboard. Your previous clipboard text comes back 0.8 s later, unless something else changed the clipboard in the meantime.
+Presswrite puts the text on the clipboard and sends Ctrl+V to the window that was focused when you pressed the shortcut. Dictated text is kept out of clipboard history (Win+V) and cloud clipboard. Whatever was on the clipboard before (text, an image, copied files, formatted text) comes back 0.8 s later, unless something else changed the clipboard in the meantime. Presswrite saves it while you talk, so a big copy doesn't slow down the paste. Old-style bitmap and metafile formats aren't saved; Windows recreates bitmaps from the image data that is.
 
 Sometimes the text is copied instead of pasted. The overlay tells you which case you hit:
 
@@ -126,7 +132,7 @@ Windows keeps normal apps from seeing keys typed into an app running as administ
 
 Open the log from the tray menu first. It records each step with timings, which usually points to the cause.
 
-- **"No speech heard" every time**: check Settings › Privacy & security › Microphone, and turn on **Let desktop apps access your microphone**. Presswrite uses the default input device in Settings › System › Sound.
+- **"No speech heard" every time**: check Settings › Privacy & security › Microphone, and turn on **Let desktop apps access your microphone**. Then check that **Microphone** in the tray menu is the one you're speaking into.
 - **Which engine is it using?** The `Speech model ready` line in the log says Parakeet or Whisper, and whether voice detection is on. Voice detection needs `silero_vad_v4.onnx` in `models`, which `get-model.ps1` downloads.
 - **Is Whisper using the GPU?** Parakeet always runs on the CPU. For Whisper, look for `whisper:` lines in the log. A `ggml_vulkan: 0 = <your card>` line and `using Vulkan0 backend` mean yes. `no GPU found` means it's on the CPU, so check that you built with `--features vulkan` and your graphics driver is current.
 - **Only integrated graphics found**: `uma: 1` in the `ggml_vulkan` line means the GPU shares system memory, which is much slower than a separate graphics card. On a laptop with both, check that the separate card is enabled (some laptops turn it off in a power-saving or "integrated only" graphics mode). When both are visible, Presswrite uses the separate one. With integrated graphics only, compare it against the CPU (below) and keep the faster one with `use_gpu`.
@@ -170,7 +176,7 @@ Whisper always encodes a 30-second window, so a 3-second phrase would cost as mu
 
 Everything outside `src/win` is plain Rust with tests. On any OS, `cargo test --lib` runs them and `cargo run --release --bin presswrite-transcribe -- file.wav` transcribes.
 
-`scripts\e2e-test.ps1` tests the whole app on a Windows desktop. It presses the shortcut with simulated keys, plays a WAV file instead of the microphone (the `PRESSWRITE_TEST_AUDIO` setting), and checks the words land in a text box. It covers hold-to-talk, clipboard restore, a quick tap, Escape and double-tap. It uses its own settings folder, so quit Presswrite before running it, and keep your hands off the keyboard and mouse:
+`scripts\e2e-test.ps1` tests the whole app on a Windows desktop. It presses the shortcut with simulated keys, plays a WAV file instead of the microphone (the `PRESSWRITE_TEST_AUDIO` setting), and checks the words land in a text box. It covers hold-to-talk, clipboard restore, a quick tap, Escape, double-tap, and the side mouse button with an image on the clipboard. It uses its own settings folder, so quit Presswrite before running it, and keep your hands off the keyboard and mouse:
 
 ```powershell
 .\scripts\e2e-test.ps1 -Wav sample.wav -Expect 'a phrase you said'
@@ -181,9 +187,6 @@ The GitHub Actions workflow in `.github/workflows/windows.yml` runs the build, t
 ## Not ported yet
 
 - Natural Cleanup, the optional local LLM rewrite.
-- Mouse-button triggers. The gesture logic supports them, but there's no mouse hook yet.
-- Choosing a microphone in Presswrite. It uses the Windows default input device, read again at every press.
-- If the clipboard held an image or files, they aren't restored after pasting. Only text is.
 
 ## Credits
 
