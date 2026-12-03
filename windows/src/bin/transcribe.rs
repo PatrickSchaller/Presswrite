@@ -1,9 +1,10 @@
 //! Runs a WAV file through the same speech engine as the app.
 //!
-//!   presswrite-transcribe recording.wav [--model PATH] [--cpu] [--beam N] [--raw] [--realtime]
+//!   presswrite-transcribe recording.wav [--model PATH] [--cpu] [--beam N] [--full-window] [--raw] [--realtime]
 //!
 //! `--realtime` feeds the audio at speaking pace, like the microphone, and
 //! reports how many sections were already decoded when "you let go".
+//! `--full-window` turns off the shortened window for short phrases, to compare.
 //! Whisper's own log, including whether it found the GPU, goes to stderr.
 
 use presswrite::config::{DEFAULT_MODEL, resolve_model};
@@ -27,6 +28,7 @@ fn run() -> Result<(), String> {
     let mut wav: Option<PathBuf> = None;
     let mut model: Option<PathBuf> = None;
     let (mut use_gpu, mut beam_size, mut raw, mut realtime) = (true, 5, false, false);
+    let mut full_window = false;
     let mut vocabulary = DEFAULTS.to_string();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -41,9 +43,10 @@ fn run() -> Result<(), String> {
             "--vocabulary" => vocabulary = args.next().unwrap_or_default(),
             "--raw" => raw = true,
             "--realtime" => realtime = true,
+            "--full-window" => full_window = true,
             "-h" | "--help" => {
                 println!(
-                    "presswrite-transcribe <file.wav> [--model PATH] [--cpu] [--beam N] [--vocabulary TEXT] [--raw] [--realtime]"
+                    "presswrite-transcribe <file.wav> [--model PATH] [--cpu] [--beam N] [--full-window] [--vocabulary TEXT] [--raw] [--realtime]"
                 );
                 return Ok(());
             }
@@ -69,6 +72,7 @@ fn run() -> Result<(), String> {
         model,
         use_gpu,
         beam_size,
+        full_window,
     });
     match received.recv().map_err(|e| e.to_string())? {
         Event::Loaded { seconds } => eprintln!("Model ready in {seconds:.2} s"),

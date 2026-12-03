@@ -105,7 +105,7 @@ Presswrite puts the text on the clipboard and sends Ctrl+V to the window that wa
 
 Sometimes the text is copied instead of pasted. The overlay tells you which case you hit:
 
-- **Focus changed**: you switched windows while it was transcribing.
+- **Window changed**: you switched to another window while it was transcribing. Clicking elsewhere in the same window is fine; the text goes where your cursor is.
 - **Password field · nothing inserted**: Presswrite won't put dictation into a password box.
 
 Windows keeps normal apps from seeing keys typed into an app running as administrator. While one is in front, the shortcut goes to that app and Presswrite doesn't hear it. To dictate into admin apps, run Presswrite as administrator too.
@@ -116,6 +116,7 @@ Open the log from the tray menu first. It records each step with timings, which 
 
 - **"No speech heard" every time**: check Settings › Privacy & security › Microphone, and turn on **Let desktop apps access your microphone**. Presswrite uses the default input device in Settings › System › Sound.
 - **Is it using the GPU?** Look for `whisper:` lines in the log. A `ggml_vulkan: 0 = <your card>` line and `using Vulkan0 backend` mean yes. `no GPU found` means it's on the CPU, so check that you built with `--features vulkan` and your graphics driver is current.
+- **Only integrated graphics found**: `uma: 1` in the `ggml_vulkan` line means the GPU shares system memory, which is much slower than a separate graphics card. On a laptop with both, check that the separate card is enabled (some laptops turn it off in a power-saving or "integrated only" graphics mode). When both are visible, Presswrite uses the separate one. With integrated graphics only, compare it against the CPU (below) and keep the faster one with `use_gpu`.
 - **Slow on the first dictation after starting**: the model loads and warms up for a few seconds at start. The log says when it's ready.
 - **The model didn't load**: the message says why. After fixing it, choose **Reload Settings**.
 - **Presswrite stopped**: a crash goes into the log, with where it happened. Start it again from `presswrite.exe`.
@@ -127,10 +128,13 @@ Open the log from the tray menu first. It records each step with timings, which 
 ```powershell
 .\app\presswrite-transcribe.exe sample.wav
 .\app\presswrite-transcribe.exe sample.wav --cpu --beam 1
+.\app\presswrite-transcribe.exe sample.wav --full-window   # without the shortened window described below
 .\app\presswrite-transcribe.exe sample.wav --realtime   # feeds audio at speaking pace, like the app
 ```
 
 It prints the text, then a line like `11.0 s of audio · 1/1 sections ready on release · 0.42 s from release to text`.
+
+Whisper always encodes a 30-second window, so a 3-second phrase would cost as much as 30 seconds of audio. Like the Mac app, Presswrite encodes only the phrase plus 4 seconds of padding, which is about four times faster for short dictations. A shortened window occasionally makes Whisper say a sentence twice. When that happens, Presswrite decodes that phrase again with the full window.
 
 ## Code map
 

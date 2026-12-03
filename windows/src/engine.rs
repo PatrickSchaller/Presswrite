@@ -75,6 +75,8 @@ pub struct Settings {
     pub model: PathBuf,
     pub use_gpu: bool,
     pub beam_size: i32,
+    /// Always encode Whisper's full 30-second window. For comparisons.
+    pub full_window: bool,
 }
 
 #[derive(Debug)]
@@ -313,6 +315,9 @@ fn decode(take: &mut Take, audio: &[f32], transcriber: Option<&mut Transcriber>,
 pub struct Transcriber {
     _context: WhisperContext,
     state: WhisperState,
+    /// The model's full encoder window, 1500 steps of 20 ms.
+    audio_ctx: i32,
+    full_window: bool,
     threads: i32,
     beam_size: i32,
 }
@@ -324,6 +329,7 @@ impl Transcriber {
         }
         let mut parameters = WhisperContextParameters::default();
         parameters.use_gpu(settings.use_gpu);
+        parameters.gpu_device(preferred_gpu());
         // Faster on the GPU (whisper.cpp turns it on by default, whisper-rs
         // doesn't), but slower on the CPU.
         parameters.flash_attn(settings.use_gpu);
@@ -340,6 +346,8 @@ impl Transcriber {
             .map(|n| n.get())
             .unwrap_or(4);
         let mut transcriber = Self {
+            audio_ctx: context.model_n_audio_ctx(),
+            full_window: settings.full_window,
             _context: context,
             state,
             threads: (cores.saturating_sub(1)).clamp(1, 8) as i32,
@@ -377,6 +385,33 @@ impl Transcriber {
         prompt: &str,
         cancel: &Arc<AtomicBool>,
     ) -> Result<String, String> {
+        // Whisper always encodes a 30-second window, so a 3-second phrase
+        // costs as much as 30 seconds of audio. Like the Mac app, encode only
+        // the audio plus padding (encoder steps are 20 ms), rounded up to a
+        // multiple of 32 steps for the GPU backends. The Mac pads 2 seconds;
+        // with the large model and beam search that often repeated the
+        // sentence, and 4 seconds didn't in testing.
+        if self.full_window || audio.len() > SAMPLE_RATE * 20 {
+            return self.decode(audio, prompt, cancel, None);
+        }
+        let steps = audio.len().div_ceil(320);
+        let window = ((steps + 200).div_ceil(32) * 32) as i32;
+        let text = self.decode(audio, prompt, cancel, Some(window.min(self.audio_ctx)))?;
+        // A shortened window occasionally makes Whisper say a sentence twice.
+        // The full window gets those right, so pay for it only then.
+        if repeats_itself(&text) && !cancel.load(Ordering::Relaxed) {
+            return self.decode(audio, prompt, cancel, None);
+        }
+        Ok(text)
+    }
+
+    fn decode(
+        &mut self,
+        audio: &[f32],
+        prompt: &str,
+        cancel: &Arc<AtomicBool>,
+        window: Option<i32>,
+    ) -> Result<String, String> {
         let strategy = if self.beam_size > 1 {
             SamplingStrategy::BeamSearch {
                 beam_size: self.beam_size,
@@ -395,6 +430,9 @@ impl Transcriber {
         params.set_print_realtime(false);
         params.set_print_timestamps(false);
         params.set_print_special(false);
+        if let Some(window) = window {
+            params.set_audio_ctx(window);
+        }
         if !prompt.is_empty() {
             params.set_initial_prompt(prompt);
         }
@@ -426,7 +464,67 @@ impl Transcriber {
     }
 }
 
+/// whisper.cpp uses the first GPU it finds, which on a laptop with both can
+/// be the integrated one. Returns the index of a separate graphics card when
+/// there is one, counted the way whisper.cpp counts GPUs.
+fn preferred_gpu() -> i32 {
+    use whisper_rs::whisper_rs_sys as sys;
+    let mut index = 0;
+    unsafe {
+        for i in 0..sys::ggml_backend_dev_count() {
+            match sys::ggml_backend_dev_type(sys::ggml_backend_dev_get(i)) {
+                sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_GPU => return index,
+                sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_IGPU => index += 1,
+                _ => {}
+            }
+        }
+    }
+    0
+}
+
+/// True when two sentences in a row are the same, like "Ask not. Ask not."
+fn repeats_itself(text: &str) -> bool {
+    let sentences: Vec<String> = text
+        .split(['.', '!', '?'])
+        .map(|sentence| {
+            sentence
+                .chars()
+                .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+                .collect::<String>()
+                .to_lowercase()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .filter(|sentence| !sentence.is_empty())
+        .collect();
+    sentences.windows(2).any(|pair| pair[0] == pair[1])
+}
+
 unsafe extern "C" fn should_abort(flag: *mut std::ffi::c_void) -> bool {
     // SAFETY: the user data is the `AtomicBool` set in `Transcriber::run`.
     unsafe { (*(flag as *const AtomicBool)).load(Ordering::Relaxed) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::repeats_itself;
+
+    #[test]
+    fn finds_a_repeated_sentence() {
+        assert!(repeats_itself("Ask not. Ask not. Ask not."));
+        assert!(repeats_itself(
+            "He just keeps wanting a motorcycle. He just keeps wanting a motorcycle."
+        ));
+        assert!(repeats_itself(
+            "Do it for you. Ask what you can do! ask what you can do."
+        ));
+    }
+
+    #[test]
+    fn ignores_different_sentences() {
+        assert!(!repeats_itself("Ask not what your country can do for you."));
+        assert!(!repeats_itself("Ask not. Ask what you can do."));
+        assert!(!repeats_itself(""));
+    }
 }

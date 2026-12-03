@@ -542,6 +542,7 @@ impl App {
             model: self.config.model_path(&app_folder()),
             use_gpu: self.config.use_gpu,
             beam_size: self.config.beam_size.clamp(1, 8),
+            full_window: false,
         };
         if self.loaded.as_ref() == Some(&settings) {
             return;

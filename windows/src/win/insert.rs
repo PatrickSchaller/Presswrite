@@ -2,9 +2,12 @@
 //! copy, then Ctrl+V. This works in nearly every app, including browsers,
 //! Electron apps and terminals.
 //!
-//! The window and focused control are recorded when you press the shortcut.
-//! If either changed by the time the text is ready, the text is only copied,
-//! so it never lands somewhere you didn't intend. Ported from the routing in
+//! The window in front is recorded when you press the shortcut. If you've
+//! switched to another window by the time the text is ready, the text is only
+//! copied, so it never lands somewhere you didn't intend. Clicking into
+//! another field of the same window is fine: the text goes where your cursor
+//! is. (Comparing the focused control too was stricter than useful, and
+//! copied instead of pasting in apps like Claude.) Ported from the routing in
 //! `Sources/Insertion.swift`.
 
 use super::{AppEvent, MAIN_WINDOW, post, util::wide};
@@ -71,6 +74,11 @@ impl Target {
         }
     }
 
+    /// The same window is still in front.
+    fn in_front(&self) -> bool {
+        Self::current().is_some_and(|now| now.window == self.window)
+    }
+
     /// The app's file name, such as notepad.exe, for the log.
     pub fn app_name(&self) -> String {
         unsafe {
@@ -133,8 +141,8 @@ fn insert(text: &str, target: Option<Target>, restore_clipboard: bool) -> (Strin
     if !wait_for_modifiers_released(Duration::from_secs(2)) {
         return (copy_only(text, "Shortcut keys still held"), None);
     }
-    if Target::current() != Some(target) {
-        return (copy_only(text, "Focus changed"), None);
+    if !target.in_front() {
+        return (copy_only(text, "Window changed"), None);
     }
 
     let previous = if restore_clipboard {
@@ -146,8 +154,8 @@ fn insert(text: &str, target: Option<Target>, restore_clipboard: bool) -> (Strin
         return ("Clipboard busy · try again".into(), None);
     }
     let ours = unsafe { GetClipboardSequenceNumber() };
-    if Target::current() != Some(target) {
-        return ("Focus changed · copied, press Ctrl+V".into(), None);
+    if !target.in_front() {
+        return ("Window changed · copied, press Ctrl+V".into(), None);
     }
     if !send_paste() {
         return ("Paste was blocked · copied, press Ctrl+V".into(), None);
