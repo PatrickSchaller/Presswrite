@@ -72,7 +72,9 @@ Start `app\presswrite.exe`. A tray icon appears, and once the model loads you'll
 | Double-tap the shortcut | Hands-free: keeps listening until you tap again |
 | Press **Escape** while listening or transcribing | Cancels |
 
-To change the shortcut, choose **Keyboard Shortcut…** from the tray menu, press the keys you want, and click **Save**. **Mouse Shortcut…** works the same way: click a side button (or the middle button) to dictate with it, alongside the keyboard shortcut. Presswrite swallows that button, so the side button no longer goes Back in your browser. A left or right click needs a modifier, like Ctrl+click. **Turn Off** removes the mouse shortcut.
+To change the shortcut, choose **Keyboard Shortcut…** from the tray menu, press the keys you want, and click **Save**. To use a modifier on its own, like Left Ctrl, press and release just that key. It still works in other shortcuts: listening starts once you've held it alone for 0.2 s, and pressing another key or clicking while you hold it (Ctrl+C, Ctrl+click) cancels quietly. The Fn key can't be used: on almost every Windows keyboard it never reaches Windows.
+
+**Mouse Shortcut…** works the same way: click a side button (or the middle button) to dictate with it, alongside the keyboard shortcut. Presswrite swallows that button, so the side button no longer goes Back in your browser. A left or right click needs a modifier, like Ctrl+click. **Turn Off** removes the mouse shortcut. Windows itself knows only two side buttons; mice with more buttons, and mouse software like Logitech Options+, send a key for them instead (often Browser Back or an F-key). The picker records that key, and it works the same way.
 
 A dictation can run for up to 3 minutes. Long dictations are cut at natural pauses, and each section is transcribed in the background while you talk, so text arrives soon after you let go. Decoded alone, a section ends with a period and the next starts with a capital, even if you only paused mid-sentence. So Parakeet keeps the first 20 seconds in one piece (Whisper cuts after 10), and decodes the last 4 seconds before each cut again with the next section, joining the two at a pause where both decodes had context.
 
@@ -97,8 +99,8 @@ The `app` folder holds everything Presswrite needs, so you can move it anywhere.
 
 | Setting | Default | Notes |
 | --- | --- | --- |
-| `shortcut` | `"Ctrl+Shift+Space"` | Also accepts keys like `"F13"`, `"CapsLock"`, `"RightCtrl"` and `"RightAlt"`. Those keys then only do dictation. |
-| `mouse_shortcut` | `""` (off) | `"Mouse4"` and `"Mouse5"` are the side buttons, `"MiddleClick"` the wheel. Left and right clicks need a modifier: `"Ctrl+LeftClick"`. |
+| `shortcut` | `"Ctrl+Shift+Space"` | Also accepts keys like `"F13"` and `"CapsLock"`, which then only do dictation, or a modifier on its own like `"LeftCtrl"` or `"RightAlt"`, which keeps working in other shortcuts. |
+| `mouse_shortcut` | `""` (off) | `"Mouse4"` and `"Mouse5"` are the side buttons, `"MiddleClick"` the wheel. Left and right clicks need a modifier: `"Ctrl+LeftClick"`. Or the key your mouse software sends for a button, like `"BrowserBack"` or `"F13"`. |
 | `microphone` | `""` | A microphone's name, as the tray menu lists it. Empty uses the Windows default. If it's unplugged, the default is used. |
 | `model` | `"parakeet-tdt-0.6b-v2-int8"` | A name in `models`, or a full path. A folder is a Parakeet model, a `.bin` file a Whisper model. |
 | `use_gpu` | `true` | Whisper only. Set `false` to force the CPU. |

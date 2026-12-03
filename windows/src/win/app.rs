@@ -11,7 +11,7 @@ use super::util::{app_folder, config_path, inform, log, log_path, open, warn, wi
 use super::{AppEvent, EVENTS, MAIN_WINDOW, WM_APP_EVENT, hook};
 use presswrite::config::{Config, TEMPLATE, VAD_MODEL, set_value};
 use presswrite::engine::{self, Engine, MAX_SECONDS, Settings, Transcript};
-use presswrite::gesture::{Action, Gesture};
+use presswrite::gesture::{Action, Gesture, Source};
 use presswrite::shortcut::{MouseShortcut, Shortcut};
 use presswrite::vocabulary::Vocabulary;
 use std::cell::{Cell, RefCell};
@@ -37,6 +37,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const WM_TRAY: u32 = WM_APP + 2;
 const TIMER_LIMIT: usize = 10;
 const TIMER_RETRY: usize = 11;
+const TIMER_HOLD: usize = 12;
+/// How long a lone-modifier shortcut, like LeftCtrl, is held before
+/// listening starts. Pressing another key sooner (Ctrl+C) means you're
+/// typing, so nothing starts: no microphone, no clipboard access that could
+/// get in the way of the copy.
+const HOLD_DELAY_MS: u32 = 200;
 
 const COPY_LAST: usize = 1;
 const OPEN_SETTINGS: usize = 2;
@@ -89,6 +95,8 @@ struct App {
     model: Model,
     loaded: Option<Settings>,
     gesture: Gesture,
+    /// When a lone-modifier shortcut went down, until `HOLD_DELAY_MS` passes.
+    pending: Option<f64>,
     take: Option<Take>,
     next_id: u64,
     level: Level,
@@ -168,11 +176,7 @@ pub fn run() {
     hook::set_shortcut(shortcut.clone());
     hook::set_mouse_shortcut(mouse.clone());
     if let Some(path) = audio::test_audio() {
-        log(&format!(
-            "Test mode: audio comes from {} and simulated keys work",
-            path.display()
-        ));
-        hook::accept_injected_keys();
+        log(&format!("Test mode: audio comes from {}", path.display()));
     }
 
     let window = unsafe {
@@ -224,6 +228,7 @@ pub fn run() {
         model: Model::Loading,
         loaded: None,
         gesture: Gesture::default(),
+        pending: None,
         take: None,
         next_id: 1,
         level: Arc::new(AtomicU32::new(0)),
@@ -269,6 +274,14 @@ unsafe extern "system" fn procedure(
         }
         WM_TIMER if wparam == TIMER_LIMIT => {
             with_app(App::finish);
+        }
+        WM_TIMER if wparam == TIMER_HOLD => {
+            unsafe { KillTimer(window, TIMER_HOLD) };
+            with_app(|app| {
+                if let Some(time) = app.pending.take() {
+                    app.press(Source::Keyboard, time);
+                }
+            });
         }
         WM_TRAY => {
             let event = (lparam as u32) & 0xFFFF;
@@ -321,25 +334,38 @@ impl App {
     fn handle(&mut self, event: AppEvent) -> Option<String> {
         match event {
             AppEvent::ShortcutPressed(source, time) => {
-                // Ignore the shortcut while the previous dictation is still being typed out.
-                if self
-                    .take
-                    .as_ref()
-                    .is_some_and(|t| t.phase != Phase::Listening)
+                if source == Source::Keyboard
+                    && self.shortcut.is_standalone_modifier()
+                    && self.take.is_none()
                 {
-                    return None;
+                    self.pending = Some(time);
+                    unsafe { SetTimer(self.window, TIMER_HOLD, HOLD_DELAY_MS, None) };
+                } else {
+                    self.press(source, time);
                 }
-                let action = self.gesture.press(source, time);
-                self.apply(action);
             }
             AppEvent::ShortcutReleased(source, time) => {
-                if self
+                // Released before the delay: a tap, which can start hands-free.
+                if source == Source::Keyboard
+                    && let Some(pressed) = self.pending.take()
+                {
+                    unsafe { KillTimer(self.window, TIMER_HOLD) };
+                    self.press(source, pressed);
+                }
+                self.release(source, time);
+            }
+            AppEvent::HoldInterrupted => {
+                if self.pending.take().is_some() {
+                    unsafe { KillTimer(self.window, TIMER_HOLD) };
+                } else if self
                     .take
                     .as_ref()
                     .is_some_and(|t| t.phase == Phase::Listening)
                 {
-                    let action = self.gesture.release(source, time);
-                    self.apply(action);
+                    log("The shortcut key was used for typing · discarded");
+                    self.gesture.reset();
+                    self.end_take(true);
+                    self.overlay.hide();
                 }
             }
             AppEvent::CancelPressed => {
@@ -418,6 +444,30 @@ impl App {
             }
         }
         None
+    }
+
+    fn press(&mut self, source: Source, time: f64) {
+        // Ignore the shortcut while the previous dictation is still being typed out.
+        if self
+            .take
+            .as_ref()
+            .is_some_and(|t| t.phase != Phase::Listening)
+        {
+            return;
+        }
+        let action = self.gesture.press(source, time);
+        self.apply(action);
+    }
+
+    fn release(&mut self, source: Source, time: f64) {
+        if self
+            .take
+            .as_ref()
+            .is_some_and(|t| t.phase == Phase::Listening)
+        {
+            let action = self.gesture.release(source, time);
+            self.apply(action);
+        }
     }
 
     fn apply(&mut self, action: Action) {
@@ -727,6 +777,7 @@ impl App {
         hook::set_shortcut(shortcut.clone());
         hook::set_mouse_shortcut(mouse.clone());
         self.gesture.reset();
+        self.pending = None;
         self.vocabulary = Arc::new(Vocabulary::new(&config.vocabulary));
         self.shortcut = shortcut;
         self.mouse = mouse;

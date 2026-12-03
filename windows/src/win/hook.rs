@@ -4,15 +4,20 @@
 //!
 //! The hooks swallow the shortcut's main key or mouse button (so Space doesn't
 //! type a space, and a side button doesn't go Back in the browser) but let
-//! modifiers through. While a dictation is active Escape is swallowed too and
-//! reported as a cancel. While the shortcut picker is open, the next key or
-//! button is recorded instead. Keys we inject ourselves are ignored. The
-//! callbacks only check a few flags and queue an event: Windows removes hooks
-//! that take too long.
+//! modifiers through. A shortcut that is a modifier on its own, like LeftCtrl,
+//! isn't swallowed: pressing another key or button while holding it reports
+//! `HoldInterrupted`, so Ctrl+C still copies. While a dictation is active
+//! Escape is swallowed too and reported as a cancel. While the shortcut picker
+//! is open, the next key or button is recorded instead.
+//!
+//! Keys Presswrite sends itself carry `INJECTED` and are ignored. Keys and
+//! clicks other software simulates are not: mouse utilities such as Logitech
+//! Options+ often send extra buttons that way. The callbacks only check a few
+//! flags and queue an event: Windows removes hooks that take too long.
 
 use super::{AppEvent, post, util::now};
 use presswrite::gesture::Source;
-use presswrite::shortcut::{MouseButton, MouseShortcut, Shortcut, VK_ESCAPE};
+use presswrite::shortcut::{MouseButton, MouseShortcut, Shortcut, Trigger, VK_ESCAPE, is_modifier};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, Ordering};
 use std::sync::mpsc::channel;
@@ -25,11 +30,15 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
-    LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, SetWindowsHookExW, TranslateMessage, WH_KEYBOARD_LL,
-    WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT,
+    SetWindowsHookExW, TranslateMessage, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
+
+/// Marks the keys Presswrite sends itself (Ctrl+V, the menu mask key) in
+/// their extra-info field, so the hooks can ignore them.
+pub const INJECTED: usize = 0x5072_5772; // "PrWr"
 
 static SHORTCUT: Mutex<Option<Shortcut>> = Mutex::new(None);
 static MOUSE: Mutex<Option<MouseShortcut>> = Mutex::new(None);
@@ -42,8 +51,11 @@ static PASSED: AtomicBool = AtomicBool::new(false);
 static MOUSE_SWALLOWED: AtomicU8 = AtomicU8::new(0);
 /// Whether that press started dictation, rather than being recorded.
 static MOUSE_HELD: AtomicBool = AtomicBool::new(false);
+/// The same as `HELD` and `PASSED`, for a mouse shortcut that is a key
+/// sent by mouse software.
+static MOUSE_KEY_HELD: AtomicBool = AtomicBool::new(false);
+static MOUSE_KEY_PASSED: AtomicBool = AtomicBool::new(false);
 static CANCEL_ARMED: AtomicBool = AtomicBool::new(false);
-static ACCEPT_INJECTED: AtomicBool = AtomicBool::new(false);
 /// What the shortcut picker is recording, if it's open (see `Record`).
 static RECORDING: AtomicU8 = AtomicU8::new(0);
 /// A modifier pressed with nothing after it yet, so releasing RightCtrl,
@@ -67,6 +79,8 @@ pub fn set_shortcut(shortcut: Shortcut) {
 pub fn set_mouse_shortcut(shortcut: Option<MouseShortcut>) {
     *MOUSE.lock().unwrap() = shortcut;
     MOUSE_HELD.store(false, Ordering::Release);
+    MOUSE_KEY_HELD.store(false, Ordering::Release);
+    MOUSE_KEY_PASSED.store(false, Ordering::Release);
 }
 
 pub fn record(what: Record) {
@@ -85,11 +99,6 @@ fn recording() -> Record {
 /// While true, Escape cancels the dictation instead of reaching the app.
 pub fn arm_cancel(armed: bool) {
     CANCEL_ARMED.store(armed, Ordering::Release);
-}
-
-/// For automated tests, which can only press the shortcut with SendInput.
-pub fn accept_injected_keys() {
-    ACCEPT_INJECTED.store(true, Ordering::Release);
 }
 
 pub fn start() -> Result<(), String> {
@@ -124,7 +133,7 @@ unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) ->
     if code == HC_ACTION as i32 {
         // SAFETY: for WH_KEYBOARD_LL, lparam points to a KBDLLHOOKSTRUCT.
         let info = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
-        if info.flags & LLKHF_INJECTED == 0 || ACCEPT_INJECTED.load(Ordering::Acquire) {
+        if info.dwExtraInfo != INJECTED {
             let message = wparam as u32;
             let down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
             let up = message == WM_KEYUP || message == WM_SYSKEYUP;
@@ -162,9 +171,7 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
         if let Some(button) = button {
             // SAFETY: for WH_MOUSE_LL, lparam points to an MSLLHOOKSTRUCT.
             let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
-            if (info.flags & LLMHF_INJECTED == 0 || ACCEPT_INJECTED.load(Ordering::Acquire))
-                && handle_mouse(button, down)
-            {
+            if info.dwExtraInfo != INJECTED && handle_mouse(button, down) {
                 return 1; // Swallow the click.
             }
         }
@@ -175,50 +182,114 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
 fn handle(key: u16, down: bool, up: bool) -> bool {
     match recording() {
         Record::Keyboard => return record_key(key, down, up),
-        Record::Mouse => return false,
+        Record::Mouse => return record_mouse_key(key, down),
         Record::Off => {}
     }
     if down && key == VK_ESCAPE && CANCEL_ARMED.load(Ordering::Acquire) {
         post(AppEvent::CancelPressed);
         return true;
     }
-    let Ok(guard) = SHORTCUT.try_lock() else {
-        return false;
-    };
-    let Some(shortcut) = guard.as_ref() else {
-        return false;
-    };
-    if key != shortcut.key {
-        return false;
+    if let Ok(guard) = SHORTCUT.try_lock()
+        && let Some(shortcut) = guard.as_ref()
+    {
+        // Another key while a lone modifier is held: you're typing a chord.
+        if down
+            && key != shortcut.key
+            && shortcut.is_standalone_modifier()
+            && HELD.load(Ordering::Acquire)
+        {
+            post(AppEvent::HoldInterrupted);
+        }
+        let wanted = [shortcut.ctrl, shortcut.shift, shortcut.alt, shortcut.win];
+        if key == shortcut.key {
+            let mask = shortcut.has_modifiers() || opens_menu(key);
+            return key_shortcut(
+                down,
+                up,
+                wanted,
+                (shortcut.is_standalone_modifier(), mask),
+                (&HELD, &PASSED),
+                Source::Keyboard,
+            );
+        }
     }
-    if down {
-        if HELD.load(Ordering::Acquire) {
-            return true; // Auto-repeat while held.
-        }
-        if PASSED.load(Ordering::Acquire) {
-            return false; // Auto-repeat of a press we let through.
-        }
-        if !modifiers_match(shortcut) {
-            PASSED.store(true, Ordering::Release);
-            return false;
-        }
-        HELD.store(true, Ordering::Release);
-        // Before the press, so the mask key goes out before you can let go
-        // of the modifiers.
-        if shortcut.has_modifiers() {
-            post(AppEvent::MaskMenuKey);
-        }
-        post(AppEvent::ShortcutPressed(Source::Keyboard, now()));
-        return true;
-    }
-    if up {
-        if HELD.swap(false, Ordering::AcqRel) {
-            post(AppEvent::ShortcutReleased(Source::Keyboard, now()));
-            return true;
-        }
-        PASSED.store(false, Ordering::Release);
+    if let Ok(guard) = MOUSE.try_lock()
+        && let Some(shortcut) = guard.as_ref()
+        && shortcut.trigger == Trigger::Key(key)
+    {
+        let wanted = [shortcut.ctrl, shortcut.shift, shortcut.alt, shortcut.win];
+        let mask = wanted.contains(&true) || opens_menu(key);
+        return key_shortcut(
+            down,
+            up,
+            wanted,
+            (is_modifier(key), mask),
+            (&MOUSE_KEY_HELD, &MOUSE_KEY_PASSED),
+            Source::Mouse,
+        );
     }
     false
+}
+
+/// Alt or Win, which open the menu bar or Start when released on their own.
+fn opens_menu(key: u16) -> bool {
+    matches!(key, 0x12 | 0xA4 | 0xA5 | 0x5B | 0x5C)
+}
+
+/// Handles a press or release of a shortcut's key. Returns whether to
+/// swallow it. A lone modifier is never swallowed, so it still works in
+/// other shortcuts. `mask` sends a harmless key with the press, so releasing
+/// the modifiers alone doesn't open the menu bar or Start, or switch the
+/// keyboard layout.
+fn key_shortcut(
+    down: bool,
+    up: bool,
+    wanted: [bool; 4],
+    (lone_modifier, mask): (bool, bool),
+    (held, passed): (&AtomicBool, &AtomicBool),
+    source: Source,
+) -> bool {
+    let swallow = !lone_modifier;
+    if down {
+        if held.load(Ordering::Acquire) {
+            return swallow; // Auto-repeat while held.
+        }
+        if passed.load(Ordering::Acquire) {
+            return false; // Auto-repeat of a press we let through.
+        }
+        // The exact set of modifiers must be down, so Ctrl+Shift+Alt+Space
+        // doesn't trigger a Ctrl+Shift+Space shortcut.
+        if !lone_modifier && pressed_modifiers() != wanted {
+            passed.store(true, Ordering::Release);
+            return false;
+        }
+        held.store(true, Ordering::Release);
+        // Before the press, so the mask key goes out before you can let go.
+        if mask {
+            post(AppEvent::MaskMenuKey);
+        }
+        post(AppEvent::ShortcutPressed(source, now()));
+        return swallow;
+    }
+    if up {
+        if held.swap(false, Ordering::AcqRel) {
+            post(AppEvent::ShortcutReleased(source, now()));
+            return swallow;
+        }
+        passed.store(false, Ordering::Release);
+    }
+    false
+}
+
+/// In the mouse picker, a key is what mouse software sent for an extra button.
+fn record_mouse_key(key: u16, down: bool) -> bool {
+    if !down || is_modifier(key) {
+        return false;
+    }
+    post(AppEvent::Recorded(
+        MouseShortcut::from_key(key, pressed_modifiers()).map(|s| s.label),
+    ));
+    true
 }
 
 fn handle_mouse(button: MouseButton, down: bool) -> bool {
@@ -235,6 +306,14 @@ fn handle_mouse(button: MouseButton, down: bool) -> bool {
             post(AppEvent::ShortcutReleased(Source::Mouse, now()));
         }
         return true;
+    }
+    // A click while a lone modifier is held, like Ctrl+click to select.
+    if HELD.load(Ordering::Acquire)
+        && SHORTCUT
+            .try_lock()
+            .is_ok_and(|s| s.as_ref().is_some_and(Shortcut::is_standalone_modifier))
+    {
+        post(AppEvent::HoldInterrupted);
     }
     match recording() {
         Record::Mouse => {
@@ -259,7 +338,7 @@ fn handle_mouse(button: MouseButton, down: bool) -> bool {
         return false;
     };
     let wanted = [shortcut.ctrl, shortcut.shift, shortcut.alt, shortcut.win];
-    if button != shortcut.button || pressed_modifiers() != wanted {
+    if shortcut.trigger != Trigger::Button(button) || pressed_modifiers() != wanted {
         return false;
     }
     MOUSE_SWALLOWED.store(code, Ordering::Release);
@@ -283,7 +362,7 @@ fn button_code(button: MouseButton) -> u8 {
 
 /// Records the next key, or key combination, for the shortcut picker.
 fn record_key(key: u16, down: bool, up: bool) -> bool {
-    let modifier = matches!(key, 0x10..=0x12 | 0xA0..=0xA5 | 0x5B | 0x5C);
+    let modifier = is_modifier(key);
     if down {
         if modifier {
             // Let modifiers through: they're part of a combination.
@@ -296,12 +375,8 @@ fn record_key(key: u16, down: bool, up: bool) -> bool {
         ));
         return true; // Don't type it.
     }
-    // RightCtrl, RightAlt or RightShift pressed and released on its own.
-    if up
-        && modifier
-        && LONE_MODIFIER.swap(0, Ordering::AcqRel) == key
-        && matches!(key, 0xA1 | 0xA3 | 0xA5)
-    {
+    // A modifier, like LeftCtrl, pressed and released on its own.
+    if up && modifier && LONE_MODIFIER.swap(0, Ordering::AcqRel) == key {
         post(AppEvent::Recorded(
             Shortcut::from_key(key, [false; 4]).map(|s| s.label),
         ));
@@ -317,15 +392,4 @@ fn pressed_modifiers() -> [bool; 4] {
         pressed(VK_MENU),
         pressed(VK_LWIN) || pressed(VK_RWIN),
     ]
-}
-
-/// The exact set of modifiers must be down, so Ctrl+Shift+Alt+Space doesn't
-/// trigger a Ctrl+Shift+Space shortcut.
-fn modifiers_match(shortcut: &Shortcut) -> bool {
-    // A key like RightAlt can't have modifiers. On AltGr layouts Windows also
-    // sends a fake Ctrl with it, which mustn't stop it from working.
-    if shortcut.is_standalone_modifier() {
-        return true;
-    }
-    pressed_modifiers() == [shortcut.ctrl, shortcut.shift, shortcut.alt, shortcut.win]
 }

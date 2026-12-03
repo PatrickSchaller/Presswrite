@@ -31,9 +31,17 @@ const NAMED_KEYS: &[(&str, u16)] = &[
     ("apps", 0x5D),
     ("menu", 0x5D),
     ("scrolllock", 0x91),
+    ("leftshift", 0xA0),
     ("rightshift", 0xA1),
+    ("leftctrl", 0xA2),
     ("rightctrl", 0xA3),
+    ("leftalt", 0xA4),
     ("rightalt", 0xA5),
+    ("leftwin", 0x5B),
+    ("rightwin", 0x5C),
+    // Keys that mouse software often sends for extra buttons.
+    ("browserback", 0xA6),
+    ("browserforward", 0xA7),
     ("backquote", 0xC0),
     ("`", 0xC0),
 ];
@@ -99,7 +107,7 @@ impl Shortcut {
             return Err("Escape cancels a dictation, so it can’t start one.".into());
         }
         if shortcut.is_standalone_modifier() && shortcut.has_modifiers() {
-            return Err("Use RightCtrl, RightAlt or RightShift on its own.".into());
+            return Err("Use a modifier key like LeftCtrl or RightAlt on its own.".into());
         }
         shortcut.label = label(
             [ctrl, shift, alt, win],
@@ -119,8 +127,11 @@ impl Shortcut {
         self.ctrl || self.shift || self.alt || self.win
     }
 
+    /// A modifier key on its own, like LeftCtrl. It isn't swallowed, so Ctrl
+    /// still works in Ctrl+C: pressing another key while holding it cancels
+    /// the dictation instead (see `hook`).
     pub fn is_standalone_modifier(&self) -> bool {
-        matches!(self.key, 0xA1 | 0xA3 | 0xA5)
+        is_modifier(self.key)
     }
 }
 
@@ -139,6 +150,11 @@ fn key_code(name: &str) -> Option<u16> {
         return Some(0x70 + number - 1);
     }
     None
+}
+
+/// Ctrl, Shift, Alt or Win, left or right.
+pub fn is_modifier(key: u16) -> bool {
+    matches!(key, 0x10..=0x12 | 0xA0..=0xA5 | 0x5B | 0x5C)
 }
 
 /// The name `parse` reads for a key code.
@@ -164,12 +180,22 @@ pub enum MouseButton {
     Forward,
 }
 
+/// What the mouse shortcut listens for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trigger {
+    Button(MouseButton),
+    /// The key that mouse software (Logitech Options+, G Hub and the like)
+    /// sends for an extra button, such as BrowserBack or F13.
+    Key(u16),
+}
+
 /// A mouse button that starts dictation, held like the keyboard shortcut.
 /// Written `Mouse4` (back side button), `Mouse5` (forward), `MiddleClick`,
 /// or with a modifier: left and right clicks need one, like `Ctrl+LeftClick`.
+/// It can also be the key a mouse button sends, like `BrowserBack` or `F13`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MouseShortcut {
-    pub button: MouseButton,
+    pub trigger: Trigger,
     pub ctrl: bool,
     pub shift: bool,
     pub alt: bool,
@@ -188,7 +214,7 @@ const MOUSE_BUTTONS: &[(&str, MouseButton)] = &[
 impl MouseShortcut {
     pub fn parse(text: &str) -> Result<Self, String> {
         let ([ctrl, shift, alt, win], name) = split(text)?;
-        let &(canonical, button) = MOUSE_BUTTONS
+        let found = MOUSE_BUTTONS
             .iter()
             .find(|(n, _)| n.eq_ignore_ascii_case(name))
             .or(match name.to_ascii_lowercase().as_str() {
@@ -196,10 +222,24 @@ impl MouseShortcut {
                 "forward" | "xbutton2" => Some(&MOUSE_BUTTONS[1]),
                 "middle" | "mouse3" => Some(&MOUSE_BUTTONS[2]),
                 _ => None,
-            })
-            .ok_or_else(|| {
-                format!("“{name}” isn’t a mouse button. Use Mouse4, Mouse5, MiddleClick, LeftClick or RightClick.")
+            });
+        let Some(&(canonical, button)) = found else {
+            // A key that mouse software sends for an extra button.
+            let key = Shortcut::parse(text).map_err(|_| {
+                format!(
+                    "“{name}” isn’t a mouse button or key. Use Mouse4, Mouse5, MiddleClick, \
+                     a key like F13, or Ctrl+LeftClick."
+                )
             })?;
+            return Ok(Self {
+                trigger: Trigger::Key(key.key),
+                ctrl,
+                shift,
+                alt,
+                win,
+                label: key.label,
+            });
+        };
         let modified = ctrl || shift || alt || win;
         if matches!(button, MouseButton::Left | MouseButton::Right) && !modified {
             return Err(format!(
@@ -207,7 +247,7 @@ impl MouseShortcut {
             ));
         }
         Ok(Self {
-            button,
+            trigger: Trigger::Button(button),
             ctrl,
             shift,
             alt,
@@ -223,15 +263,27 @@ impl MouseShortcut {
             .map_or("", |(name, _)| *name);
         Self::parse(&label(modifiers, name))
     }
+
+    /// The mouse shortcut for a key that mouse software sent.
+    pub fn from_key(key: u16, modifiers: Modifiers) -> Result<Self, String> {
+        Self::parse(&Shortcut::from_key(key, modifiers)?.label)
+    }
 }
 
 fn display_name(code: u16, typed: &str) -> String {
     match code {
         0x20 => "Space".into(),
         0x14 => "CapsLock".into(),
+        0xA0 => "LeftShift".into(),
         0xA1 => "RightShift".into(),
+        0xA2 => "LeftCtrl".into(),
         0xA3 => "RightCtrl".into(),
+        0xA4 => "LeftAlt".into(),
         0xA5 => "RightAlt".into(),
+        0x5B => "LeftWin".into(),
+        0x5C => "RightWin".into(),
+        0xA6 => "BrowserBack".into(),
+        0xA7 => "BrowserForward".into(),
         0x09 => "Tab".into(),
         0x0D => "Enter".into(),
         0x08 => "Backspace".into(),
@@ -253,21 +305,31 @@ fn display_name(code: u16, typed: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{MouseButton, MouseShortcut, Shortcut};
+    use super::{MouseButton, MouseShortcut, Shortcut, Trigger};
 
     #[test]
     fn mouse_shortcuts() {
         let back = MouseShortcut::parse("mouse4").unwrap();
         assert_eq!(
-            (back.button, back.label.as_str()),
-            (MouseButton::Back, "Mouse4")
+            (back.trigger, back.label.as_str()),
+            (Trigger::Button(MouseButton::Back), "Mouse4")
         );
         assert_eq!(MouseShortcut::parse("Forward").unwrap().label, "Mouse5");
         let click = MouseShortcut::parse("ctrl+leftclick").unwrap();
-        assert!(click.ctrl && click.button == MouseButton::Left);
+        assert!(click.ctrl && click.trigger == Trigger::Button(MouseButton::Left));
         assert_eq!(click.label, "Ctrl+LeftClick");
         assert!(MouseShortcut::parse("LeftClick").is_err());
         assert!(MouseShortcut::parse("Mouse9").is_err());
+        // Keys that mouse software sends for extra buttons.
+        let key = MouseShortcut::parse("browserback").unwrap();
+        assert_eq!(
+            (key.trigger, key.label.as_str()),
+            (Trigger::Key(0xA6), "BrowserBack")
+        );
+        assert_eq!(
+            MouseShortcut::from_key(0x7E, [false; 4]).unwrap().label,
+            "F15"
+        );
         assert_eq!(
             MouseShortcut::from_button(MouseButton::Middle, [false, true, false, false])
                 .unwrap()
@@ -285,6 +347,12 @@ mod tests {
             Shortcut::from_key(0xA3, [false; 4]).unwrap().label,
             "RightCtrl"
         );
+        assert_eq!(
+            Shortcut::from_key(0xA2, [false; 4]).unwrap().label,
+            "LeftCtrl"
+        );
+        assert!(Shortcut::parse("LeftWin").unwrap().is_standalone_modifier());
+        assert!(Shortcut::parse("Shift+LeftCtrl").is_err());
         assert_eq!(
             Shortcut::from_key(0x2E, [true, false, true, false])
                 .unwrap()

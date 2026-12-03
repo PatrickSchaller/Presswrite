@@ -11,14 +11,17 @@ pub const VAD_MODEL: &str = "silero_vad_v4.onnx";
 pub const TEMPLATE: &str = r#"# Presswrite settings. Save this file, then choose "Reload Settings" from the tray menu.
 
 # Hold to talk, release to insert. Double-tap to keep listening, then tap to stop.
-# Examples: "Ctrl+Shift+Space", "Ctrl+Alt+Space", "F13", "CapsLock", "RightCtrl", "RightAlt".
-# CapsLock and the Right* keys are dedicated to dictation while Presswrite runs.
+# Examples: "Ctrl+Shift+Space", "Ctrl+Alt+Space", "F13", "CapsLock", or a modifier on its own:
+# "LeftCtrl", "RightCtrl", "RightAlt", "LeftShift", "LeftWin"... A modifier on its own still works
+# in other shortcuts: pressing another key while holding it (Ctrl+C) doesn't start dictation.
+# CapsLock and F-keys are dedicated to dictation while Presswrite runs.
 # Easiest to set from the tray menu: Keyboard Shortcut...
 shortcut = "Ctrl+Shift+Space"
 
 # Optional mouse button that works the same way, alongside the keyboard shortcut.
 # "Mouse4" and "Mouse5" are the side buttons (usually Back and Forward), "MiddleClick" the wheel.
 # Left and right clicks need a modifier, like "Ctrl+LeftClick". Empty turns it off.
+# Extra buttons that your mouse software turns into a key work too, like "BrowserBack" or "F13".
 # Easiest to set from the tray menu: Mouse Shortcut...
 mouse_shortcut = ""
 

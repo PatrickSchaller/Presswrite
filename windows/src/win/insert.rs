@@ -234,7 +234,8 @@ fn key_input(vk: u16, up: bool) -> INPUT {
                 wScan: unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16,
                 dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
                 time: 0,
-                dwExtraInfo: 0,
+                // So the hooks know Presswrite sent it.
+                dwExtraInfo: super::hook::INJECTED,
             },
         },
     }

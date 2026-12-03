@@ -43,6 +43,9 @@ pub enum AppEvent {
     /// releasing them alone doesn't open the menu bar or Start, or switch the
     /// keyboard layout.
     MaskMenuKey,
+    /// Another key or a click while a lone-modifier shortcut, like LeftCtrl,
+    /// was held: you're typing Ctrl+C, not dictating.
+    HoldInterrupted,
     Engine(presswrite::engine::Event),
     MicrophoneFailed {
         id: u64,
