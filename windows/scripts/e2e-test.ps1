@@ -76,7 +76,7 @@ Add-Type -Namespace E2E -Name User32 -MemberDefinition @'
 public struct RECT { public int Left, Top, Right, Bottom; }
 '@
 
-$CTRL = 0x11; $SHIFT = 0x10; $SPACE = 0x20; $ESCAPE = 0x1B
+$CTRL = 0x11; $SHIFT = 0x10; $SPACE = 0x20; $ESCAPE = 0x1B; $END = 0x23
 function Key([byte] $key, [switch] $Up) {
     [E2E.User32]::keybd_event($key, 0, $(if ($Up) { 2 } else { 0 }), [UIntPtr]::Zero)
 }
@@ -112,6 +112,9 @@ function Focus-TextBox {
     [E2E.User32]::mouse_event(0x4, 0, 0, 0, [UIntPtr]::Zero)
     Start-Sleep -Milliseconds 400
     if ([E2E.User32]::GetForegroundWindow() -ne $window) { throw 'Could not bring the test text box to the front' }
+    # The click put the cursor mid-text. Move it to the end, after earlier dictations.
+    Key $CTRL; Key $END; Key $END -Up; Key $CTRL -Up
+    Start-Sleep -Milliseconds 100
 }
 function Last-Delivery {
     (Select-String -LiteralPath $log -SimpleMatch 'after release' | Select-Object -Last 1).Line

@@ -43,6 +43,8 @@ pub enum AppEvent {
     Delivered {
         id: u64,
         message: String,
+        /// When the text was pasted or copied, before the clipboard restore.
+        at: std::time::Instant,
     },
 }
 

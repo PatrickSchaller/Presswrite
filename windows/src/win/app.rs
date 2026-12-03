@@ -371,11 +371,11 @@ impl App {
                         .flash("The microphone stopped · try again", 2800);
                 }
             }
-            AppEvent::Delivered { id, message } => {
+            AppEvent::Delivered { id, message, at } => {
                 if let Some(take) = self.take.as_ref().filter(|t| t.id == id) {
                     let elapsed = take
                         .released
-                        .map(|at| at.elapsed().as_secs_f64())
+                        .map(|released| at.duration_since(released).as_secs_f64())
                         .unwrap_or_default();
                     log(&format!("{message} · {elapsed:.2} s after release"));
                     self.last_result =

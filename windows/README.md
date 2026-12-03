@@ -16,7 +16,7 @@ GitHub Actions builds and tests the app whenever something under `windows/` chan
    ```
 4. Start `app\presswrite.exe`. If SmartScreen says it protected your PC, choose **More info**, then **Run anyway**. The app isn't code-signed.
 
-It needs the Microsoft Visual C++ runtime, which most PCs already have. If Windows says `VCRUNTIME140.dll` or `MSVCP140.dll` is missing, run `winget install Microsoft.VCRedist.2015+.x64`.
+It needs two things most PCs already have. If Windows says `VCRUNTIME140.dll` or `MSVCP140.dll` is missing, install the Visual C++ runtime with `winget install Microsoft.VCRedist.2015+.x64`. If it says `vulkan-1.dll` is missing, update your graphics driver, which installs it.
 
 ## Build
 

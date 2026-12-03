@@ -99,29 +99,42 @@ impl Target {
 /// Inserts on a background thread and reports back with `AppEvent::Delivered`.
 pub fn deliver(id: u64, text: String, target: Option<Target>, restore_clipboard: bool) {
     std::thread::spawn(move || {
-        let message = insert(&text, target, restore_clipboard);
-        post(AppEvent::Delivered { id, message });
+        let (message, restore) = insert(&text, target, restore_clipboard);
+        let at = Instant::now();
+        if let Some((previous, ours)) = restore {
+            // Give the app time to read the clipboard before putting yours back,
+            // and leave it alone if anything else has written to it since.
+            std::thread::sleep(Duration::from_millis(800));
+            if unsafe { GetClipboardSequenceNumber() } == ours {
+                write_clipboard_text(&previous);
+            }
+        }
+        post(AppEvent::Delivered { id, message, at });
     });
 }
 
-fn insert(text: &str, target: Option<Target>, restore_clipboard: bool) -> String {
+/// The clipboard text to put back after pasting, and the clipboard's
+/// sequence number right after the dictation was written to it.
+type Restore = Option<(String, u32)>;
+
+fn insert(text: &str, target: Option<Target>, restore_clipboard: bool) -> (String, Restore) {
     let Some(target) = target else {
-        return copy_only(text, "No text field was focused");
+        return (copy_only(text, "No text field was focused"), None);
     };
     if is_password_field(target.focus as HWND) {
-        return "Password field · nothing inserted".into();
+        return ("Password field · nothing inserted".into(), None);
     }
     if is_elevated(target.process) && !is_elevated(unsafe { GetCurrentProcessId() }) {
         // Windows blocks simulated keys into apps running as administrator.
-        return copy_only(text, "That app runs as administrator");
+        return (copy_only(text, "That app runs as administrator"), None);
     }
     // Shift, Alt or Win still held from the shortcut would turn Ctrl+V into
     // another command. Wait for them to come up.
     if !wait_for_modifiers_released(Duration::from_secs(2)) {
-        return copy_only(text, "Shortcut keys still held");
+        return (copy_only(text, "Shortcut keys still held"), None);
     }
     if Target::current() != Some(target) {
-        return copy_only(text, "Focus changed");
+        return (copy_only(text, "Focus changed"), None);
     }
 
     let previous = if restore_clipboard {
@@ -130,24 +143,16 @@ fn insert(text: &str, target: Option<Target>, restore_clipboard: bool) -> String
         None
     };
     if !write_clipboard_text(text) {
-        return "Clipboard busy · try again".into();
+        return ("Clipboard busy · try again".into(), None);
     }
     let ours = unsafe { GetClipboardSequenceNumber() };
     if Target::current() != Some(target) {
-        return "Focus changed · copied, press Ctrl+V".into();
+        return ("Focus changed · copied, press Ctrl+V".into(), None);
     }
     if !send_paste() {
-        return "Paste was blocked · copied, press Ctrl+V".into();
+        return ("Paste was blocked · copied, press Ctrl+V".into(), None);
     }
-    if let Some(previous) = previous {
-        // Give the app time to read the clipboard before putting yours back,
-        // and leave it alone if anything else has written to it since.
-        std::thread::sleep(Duration::from_millis(800));
-        if unsafe { GetClipboardSequenceNumber() } == ours {
-            write_clipboard_text(&previous);
-        }
-    }
-    "Inserted".into()
+    ("Inserted".into(), previous.map(|previous| (previous, ours)))
 }
 
 fn copy_only(text: &str, reason: &str) -> String {
