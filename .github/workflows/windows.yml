@@ -156,8 +156,15 @@ jobs:
             throw "The tag $env:GITHUB_REF_NAME doesn't match version $env:VERSION in windows/Cargo.toml"
           }
           $notes = "Download **PresswriteSetup-$env:VERSION.exe** and run it. It installs for your account only, so it doesn't need administrator rights, and downloads the speech model (about 660 MB) the first time. If SmartScreen warns about an unrecognized app, choose **More info**, then **Run anyway**: the installer isn't code-signed."
-          gh release create $env:GITHUB_REF_NAME "installer\Output\PresswriteSetup-$env:VERSION.exe" --title "Presswrite for Windows $env:VERSION" --notes $notes --prerelease
-          if ($LASTEXITCODE -ne 0) { throw 'Creating the release failed' }
+          $setup = "installer\Output\PresswriteSetup-$env:VERSION.exe"
+          # A release made on the GitHub website first just gets the installer attached.
+          gh release view $env:GITHUB_REF_NAME *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:GITHUB_REF_NAME $setup --clobber
+          } else {
+            gh release create $env:GITHUB_REF_NAME $setup --title "Presswrite for Windows $env:VERSION" --notes $notes --prerelease
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Publishing the release failed' }
 
       - name: Save build cache
         if: always() && steps.cache.outputs.cache-hit != 'true'
