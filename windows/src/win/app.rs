@@ -31,7 +31,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW,
     KillTimer, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassW,
     RegisterWindowMessageW, SetTimer, TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
-    WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
+    WM_ENDSESSION, WM_LBUTTONUP, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+    WS_OVERLAPPED,
 };
 
 const WM_TRAY: u32 = WM_APP + 2;
@@ -291,6 +292,10 @@ unsafe extern "system" fn procedure(
         }
         // Something like `taskkill` without /f closed the window: quit cleanly.
         WM_DESTROY => unsafe { PostQuitMessage(0) },
+        // Signing out, or the installer replacing Presswrite: agree, then
+        // quit so the tray icon is removed.
+        WM_QUERYENDSESSION => return 1,
+        WM_ENDSESSION if wparam != 0 => unsafe { PostQuitMessage(0) },
         _ if message != 0 && message == TASKBAR_CREATED.with(Cell::get) => {
             with_app(|app| app.tray.restore());
         }

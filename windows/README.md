@@ -6,19 +6,23 @@ By default it uses NVIDIA's [Parakeet](https://huggingface.co/nvidia/parakeet-td
 
 This is a Rust port of the macOS app in `../Sources`. Gestures, pause-aware sections, vocabulary fixes, and light cleanup all behave like they do on the Mac.
 
-## Download a build
+## Install
 
-GitHub Actions builds and tests the app whenever something under `windows/` changes, so you can skip installing the build tools:
+1. Open the repository's **Releases** page and download **PresswriteSetup-<version>.exe** from the latest Windows release.
+2. Run it. If SmartScreen says it protected your PC, choose **More info**, then **Run anyway**: the installer isn't code-signed.
+3. Setup installs for your account only, so it doesn't ask for administrator rights. It downloads the speech model (about 660 MB) the first time, and offers to start Presswrite when you sign in.
 
-1. In the repository's **Actions** tab, open the latest green **Windows** run and download **presswrite-windows** from the bottom of its Summary page. Each download is kept for 30 days.
-2. Right-click the zip, choose **Properties**, tick **Unblock**, then extract it anywhere. Unblocking first stops Windows from blocking the scripts and exes inside.
-3. In the extracted folder, download the speech model (661 MB) and the voice detection model (2 MB) into `app\models`:
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\scripts\get-model.ps1
-   ```
-4. Start `app\presswrite.exe`. If SmartScreen says it protected your PC, choose **More info**, then **Run anyway**. The app isn't code-signed.
+Presswrite goes in `%LOCALAPPDATA%\Programs\Presswrite`, with a Start menu entry. To update, run a newer installer: it closes Presswrite, replaces it, and keeps the model and your settings. To remove it, use Settings › Apps › Installed apps. Your settings and log in `%APPDATA%\Presswrite` stay.
 
 It needs two things most PCs already have. If Windows says `VCRUNTIME140.dll` or `MSVCP140.dll` is missing, install the Visual C++ runtime with `winget install Microsoft.VCRedist.2015+.x64`. If it says `vulkan-1.dll` is missing, update your graphics driver, which installs it.
+
+### Publishing a release
+
+Push a tag named after the version in `Cargo.toml`, for example `windows-v0.1.0`. The GitHub Actions workflow builds and tests everything, builds the installer with [Inno Setup](https://jrsoftware.org/isinfo.php) from `installer/presswrite.iss`, installs it silently to check it works, and publishes a pre-release with the installer attached.
+
+### Test builds
+
+Every push that changes `windows/` also makes a test build. In the repository's **Actions** tab, open a green **Windows** run and download **presswrite-installer** (the installer) or **presswrite-windows** (the app as a zip) from the bottom of its Summary page. Each is kept for 30 days. For the zip: unblock it (Properties › Unblock) before extracting, run `powershell -ExecutionPolicy Bypass -File .\scripts\get-model.ps1` in the extracted folder, then start `app\presswrite.exe`.
 
 ## Build
 
@@ -91,7 +95,7 @@ The tray icon is cyan when ready, red while listening, amber while transcribing 
 - **Open Log** shows what Presswrite did and how long each step took. It never records what you said.
 - **Quit Presswrite**
 
-To start Presswrite when you sign in, press Win+R, type `shell:startup`, and put a shortcut to `presswrite.exe` in that folder.
+The installer can start Presswrite when you sign in. Otherwise, press Win+R, type `shell:startup`, and put a shortcut to `presswrite.exe` in that folder.
 
 The `app` folder holds everything Presswrite needs, so you can move it anywhere. To update, quit Presswrite, then run `.\scripts\build.ps1` again or replace the exes with a newer download.
 

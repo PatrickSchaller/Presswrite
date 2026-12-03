@@ -10,6 +10,10 @@ on:
     paths:
       - 'windows/**'
       - '.github/workflows/windows.yml'
+    # A tag like windows-v0.1.0 also publishes a GitHub release with the
+    # installer. It must match the version in windows/Cargo.toml.
+    tags:
+      - 'windows-v*'
   workflow_dispatch:
 
 concurrency:
@@ -19,6 +23,8 @@ concurrency:
 jobs:
   build-and-test:
     runs-on: windows-latest
+    permissions:
+      contents: write # to publish releases
     timeout-minutes: 75
     defaults:
       run:
@@ -104,6 +110,51 @@ jobs:
 
       - name: End-to-end test of the app
         run: .\scripts\e2e-test.ps1 -Wav "$env:RUNNER_TEMP\jfk.wav" -Expect 'fellow Americans'
+
+      - name: Build the installer
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          "VERSION=$version" >> $env:GITHUB_ENV
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc /Qp "/DVersion=$version" installer\presswrite.iss
+          if ($LASTEXITCODE -ne 0) { throw "The installer didn't build (ISCC exit code $LASTEXITCODE)" }
+
+      - name: Install silently, transcribe from the install, uninstall
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'presswrite-install'
+          $setup = "installer\Output\PresswriteSetup-$env:VERSION.exe"
+          Start-Process $setup -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$dir", "/LOG=$env:RUNNER_TEMP\setup.log"
+          if (-not (Test-Path "$dir\models\parakeet-tdt-0.6b-v2-int8\encoder-model.int8.onnx")) {
+            Get-Content "$env:RUNNER_TEMP\setup.log" | Select-Object -Last 40
+            throw 'The installer did not put the model in place'
+          }
+          $text = & "$dir\presswrite-transcribe.exe" "$env:RUNNER_TEMP\jfk.wav"
+          if ($LASTEXITCODE -ne 0) { throw "presswrite-transcribe failed with exit code $LASTEXITCODE" }
+          Write-Host $text
+          if ($text -notmatch 'fellow Americans') { throw 'Unexpected transcript' }
+          Start-Process "$dir\unins000.exe" -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES'
+          if (Test-Path "$dir\presswrite.exe") { throw 'The uninstaller left presswrite.exe behind' }
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: presswrite-installer
+          path: windows/installer/Output/*.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish a GitHub release
+        if: startsWith(github.ref, 'refs/tags/windows-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:GITHUB_REF_NAME -ne "windows-v$env:VERSION") {
+            throw "The tag $env:GITHUB_REF_NAME doesn't match version $env:VERSION in windows/Cargo.toml"
+          }
+          $notes = "Download **PresswriteSetup-$env:VERSION.exe** and run it. It installs for your account only, so it doesn't need administrator rights, and downloads the speech model (about 660 MB) the first time. If SmartScreen warns about an unrecognized app, choose **More info**, then **Run anyway**: the installer isn't code-signed."
+          gh release create $env:GITHUB_REF_NAME "installer\Output\PresswriteSetup-$env:VERSION.exe" --title "Presswrite for Windows $env:VERSION" --notes $notes --prerelease
+          if ($LASTEXITCODE -ne 0) { throw 'Creating the release failed' }
 
       - name: Save build cache
         if: always() && steps.cache.outputs.cache-hit != 'true'
