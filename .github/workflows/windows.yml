@@ -70,6 +70,17 @@ jobs:
       - name: Unit tests
         run: cargo test --release --features vulkan --lib
 
+      # So Presswrite starts, and runs Parakeet, on PCs without a graphics driver.
+      - name: Check vulkan-1.dll is loaded only when Whisper needs it
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          $deps = & $dumpbin.FullName /DEPENDENTS app\presswrite.exe | Out-String
+          if ($deps -notmatch '(?s)delay load dependencies.*vulkan-1\.dll') {
+            Write-Host $deps
+            throw 'presswrite.exe needs vulkan-1.dll at startup'
+          }
+
       # A ready-to-run app for the run's Summary page, without the speech model.
       - name: Upload the app
         uses: actions/upload-artifact@v4

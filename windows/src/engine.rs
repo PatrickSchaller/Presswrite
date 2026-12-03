@@ -431,6 +431,15 @@ impl Transcriber {
                 "Parakeet on the CPU".to_string(),
             )
         } else if model.is_file() {
+            #[cfg(all(windows, feature = "vulkan"))]
+            if vulkan_missing() {
+                return Err(
+                    "Whisper models need vulkan-1.dll, which your graphics driver installs, \
+                     and this PC doesn't have it. Use the Parakeet model \
+                     (model = \"parakeet-tdt-0.6b-v2-int8\"), or install your graphics driver."
+                        .into(),
+                );
+            }
             (
                 Recognizer::Whisper(Box::new(Whisper::load(settings)?)),
                 "Whisper".to_string(),
@@ -725,6 +734,15 @@ impl Whisper {
             .collect::<Vec<_>>()
             .join(" "))
     }
+}
+
+/// The GPU build delay-loads vulkan-1.dll (see `build.rs`), so a PC without
+/// it can still run Parakeet. whisper.cpp would crash on its first Vulkan call
+/// without it, so check before loading a Whisper model.
+#[cfg(all(windows, feature = "vulkan"))]
+fn vulkan_missing() -> bool {
+    let name: Vec<u16> = "vulkan-1.dll\0".encode_utf16().collect();
+    unsafe { windows_sys::Win32::System::LibraryLoader::LoadLibraryW(name.as_ptr()).is_null() }
 }
 
 /// whisper.cpp uses the first GPU it finds, which on a laptop with both can

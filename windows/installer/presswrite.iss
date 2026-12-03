@@ -26,6 +26,7 @@ OutputBaseFilename=PresswriteSetup-{#Version}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\assets\presswrite.ico
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 ; Windows 10 1809, the first with everything Presswrite uses.
