@@ -1,0 +1,60 @@
+//! The Windows app: a tray icon, a global shortcut, the microphone, a small
+//! status overlay, and paste-at-cursor.
+//!
+//! Threads:
+//! - main: the window message loop, tray menu, overlay and app state (`app`)
+//! - keyboard hook: watches for the shortcut and Escape (`hook`)
+//! - audio: cpal's capture callback forwards samples to the speech engine (`audio`)
+//! - speech: Whisper on its own thread (`presswrite::engine`)
+//! - a short-lived thread per paste, so waiting never blocks the UI (`insert`)
+//!
+//! Other threads talk to the main thread with `post`, which queues an
+//! `AppEvent` and wakes the message loop.
+
+mod app;
+mod audio;
+mod hook;
+mod insert;
+mod overlay;
+mod tray;
+mod util;
+
+use std::ffi::c_void;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::mpsc::Sender;
+use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+
+pub use app::run;
+
+pub enum AppEvent {
+    ShortcutPressed(f64),
+    ShortcutReleased(f64),
+    CancelPressed,
+    /// Alt or Win was part of a swallowed shortcut; send a harmless key so
+    /// releasing it doesn't open the menu bar or Start.
+    MaskMenuKey,
+    Engine(presswrite::engine::Event),
+    MicrophoneFailed {
+        id: u64,
+    },
+    Delivered {
+        id: u64,
+        message: String,
+    },
+}
+
+pub const WM_APP_EVENT: u32 = WM_APP + 1;
+
+static EVENTS: OnceLock<Sender<AppEvent>> = OnceLock::new();
+static MAIN_WINDOW: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+pub fn post(event: AppEvent) {
+    if let Some(events) = EVENTS.get() {
+        let _ = events.send(event);
+    }
+    let window = MAIN_WINDOW.load(Ordering::Acquire);
+    if !window.is_null() {
+        unsafe { PostMessageW(window, WM_APP_EVENT, 0, 0) };
+    }
+}

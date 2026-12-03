@@ -1,0 +1,603 @@
+//! App state and the main message loop. The flow follows `Sources/App.swift`:
+//! press → listen → release → transcribe → insert, with Escape to cancel.
+
+use super::audio::{self, Level, Microphone};
+use super::insert::{self, Target};
+use super::overlay::Overlay;
+use super::tray::{self, Item, Look, Tray};
+use super::util::{app_folder, config_path, inform, open, warn, wide};
+use super::{AppEvent, EVENTS, MAIN_WINDOW, WM_APP_EVENT, hook};
+use presswrite::config::Config;
+use presswrite::engine::{self, Engine, MAX_SECONDS, Settings, Transcript};
+use presswrite::gesture::{Action, Gesture, Source};
+use presswrite::shortcut::Shortcut;
+use presswrite::vocabulary::Vocabulary;
+use std::cell::{Cell, RefCell};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Instant;
+use windows_sys::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, MSG, PostMessageW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, TranslateMessage, WM_APP,
+    WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
+};
+
+const WM_TRAY: u32 = WM_APP + 2;
+const TIMER_LIMIT: usize = 10;
+const TIMER_RETRY: usize = 11;
+
+const COPY_LAST: usize = 1;
+const OPEN_SETTINGS: usize = 2;
+const RELOAD_SETTINGS: usize = 3;
+const OPEN_MODELS: usize = 4;
+const QUIT: usize = 5;
+
+#[derive(PartialEq, Eq)]
+enum Phase {
+    Listening,
+    Transcribing,
+    Inserting,
+}
+
+struct Take {
+    id: u64,
+    microphone: Option<Microphone>,
+    cancel: Arc<AtomicBool>,
+    target: Option<Target>,
+    phase: Phase,
+    released: Option<Instant>,
+}
+
+enum Model {
+    Loading,
+    Ready,
+    Failed(String),
+}
+
+struct App {
+    window: HWND,
+    events: Receiver<AppEvent>,
+    config: Config,
+    shortcut: Shortcut,
+    vocabulary: Arc<Vocabulary>,
+    engine: Engine,
+    model: Model,
+    loaded: Option<Settings>,
+    gesture: Gesture,
+    take: Option<Take>,
+    next_id: u64,
+    level: Level,
+    overlay: Overlay,
+    tray: Tray,
+    last_text: Option<String>,
+    last_result: Option<String>,
+    announced: bool,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Runs `f` with the app unless it's already in use further up the stack,
+/// which can happen while a menu or message box runs its own message loop.
+fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with(|cell| {
+        cell.try_borrow_mut()
+            .ok()
+            .and_then(|mut app| app.as_mut().map(f))
+    })
+}
+
+pub fn run() {
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let _single = unsafe {
+        CreateMutexW(
+            std::ptr::null(),
+            0,
+            wide("Local\\PresswriteDictation").as_ptr(),
+        )
+    };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        inform("Presswrite is already running. Look for its icon in the notification area.");
+        return;
+    }
+
+    let (sender, events) = channel();
+    let _ = EVENTS.set(sender);
+    let mut problems = Vec::new();
+    let config = Config::load_or_create(&config_path()).unwrap_or_else(|error| {
+        problems.push(format!(
+            "Presswrite couldn’t read its settings, so it’s using the defaults.\n\n{error}"
+        ));
+        Config::default()
+    });
+    let shortcut = Shortcut::parse(&config.shortcut).unwrap_or_else(|error| {
+        problems.push(format!("{error}\n\nPresswrite is using Ctrl+Shift+Space until you fix the shortcut in Settings."));
+        Shortcut::parse("Ctrl+Shift+Space").unwrap()
+    });
+    if let Err(error) = hook::start() {
+        warn(&error);
+        return;
+    }
+    hook::set_shortcut(shortcut.clone());
+
+    let window = unsafe {
+        let instance = GetModuleHandleW(std::ptr::null());
+        let class = wide("PresswriteMain");
+        let mut wc: WNDCLASSW = std::mem::zeroed();
+        wc.lpfnWndProc = Some(procedure);
+        wc.hInstance = instance;
+        wc.lpszClassName = class.as_ptr();
+        RegisterClassW(&wc);
+        let window = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            wide("Presswrite").as_ptr(),
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
+        );
+        TASKBAR_CREATED.with(|id| id.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())));
+        (window, instance)
+    };
+    let (window, instance) = window;
+    MAIN_WINDOW.store(window, Ordering::Release);
+
+    let mut app = App {
+        window,
+        events,
+        vocabulary: Arc::new(Vocabulary::new(&config.vocabulary)),
+        config,
+        shortcut,
+        engine: Engine::start(|event| super::post(AppEvent::Engine(event))),
+        model: Model::Loading,
+        loaded: None,
+        gesture: Gesture::default(),
+        take: None,
+        next_id: 1,
+        level: Arc::new(AtomicU32::new(0)),
+        overlay: Overlay::create(instance),
+        tray: Tray::add(window, WM_TRAY),
+        last_text: None,
+        last_result: None,
+        announced: false,
+    };
+    app.load_model();
+    app.refresh_tray();
+    APP.with(|cell| *cell.borrow_mut() = Some(app));
+    for problem in problems {
+        warn(&problem);
+    }
+    unsafe {
+        PostMessageW(window, WM_APP_EVENT, 0, 0); // Handle anything queued during startup.
+        let mut message: MSG = std::mem::zeroed();
+        while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    APP.with(|cell| {
+        if let Some(mut app) = cell.borrow_mut().take() {
+            app.end_take(true);
+        }
+    });
+}
+
+unsafe extern "system" fn procedure(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match message {
+        WM_APP_EVENT => drain(window),
+        WM_TIMER if wparam == TIMER_RETRY => {
+            unsafe { KillTimer(window, TIMER_RETRY) };
+            drain(window);
+        }
+        WM_TIMER if wparam == TIMER_LIMIT => {
+            with_app(App::finish);
+        }
+        WM_TRAY => {
+            let event = (lparam as u32) & 0xFFFF;
+            if event == WM_RBUTTONUP || event == WM_LBUTTONUP || event == WM_CONTEXTMENU {
+                show_menu(window);
+            }
+        }
+        _ if message != 0 && message == TASKBAR_CREATED.with(Cell::get) => {
+            with_app(|app| app.tray.restore());
+        }
+        _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
+    }
+    0
+}
+
+/// Handles queued events one at a time. Message boxes are shown only after
+/// the app is released, because they run a nested message loop.
+fn drain(window: HWND) {
+    loop {
+        let handled = with_app(|app| app.events.try_recv().ok().map(|event| app.handle(event)));
+        match handled {
+            None => {
+                // In use further up the stack: try again shortly.
+                unsafe { SetTimer(window, TIMER_RETRY, 50, None) };
+                return;
+            }
+            Some(None) => return,
+            Some(Some(Some(problem))) => warn(&problem),
+            Some(Some(None)) => {}
+        }
+    }
+}
+
+fn show_menu(window: HWND) {
+    let Some(items) = with_app(|app| app.menu()) else {
+        return;
+    };
+    let Some(command) = tray::show_menu(window, &items) else {
+        return;
+    };
+    if let Some(Some(problem)) = with_app(|app| app.command(command)) {
+        warn(&problem);
+    }
+}
+
+impl App {
+    /// Returns a problem to show in a message box, if any.
+    fn handle(&mut self, event: AppEvent) -> Option<String> {
+        match event {
+            AppEvent::ShortcutPressed(time) => {
+                // Ignore the shortcut while the previous dictation is still being typed out.
+                if self
+                    .take
+                    .as_ref()
+                    .is_some_and(|t| t.phase != Phase::Listening)
+                {
+                    return None;
+                }
+                let action = self.gesture.press(Source::Keyboard, time);
+                self.apply(action);
+            }
+            AppEvent::ShortcutReleased(time) => {
+                if self
+                    .take
+                    .as_ref()
+                    .is_some_and(|t| t.phase == Phase::Listening)
+                {
+                    let action = self.gesture.release(Source::Keyboard, time);
+                    self.apply(action);
+                }
+            }
+            AppEvent::CancelPressed => {
+                self.gesture.reset();
+                if self.take.is_some() {
+                    self.end_take(true);
+                    self.overlay.flash("Cancelled", 1500);
+                }
+            }
+            AppEvent::MaskMenuKey => insert::send_menu_mask(),
+            AppEvent::Engine(engine::Event::Loaded { .. }) => {
+                self.model = Model::Ready;
+                self.refresh_tray();
+                if !self.announced {
+                    self.announced = true;
+                    if self.take.is_none() {
+                        self.overlay.flash(
+                            &format!("Presswrite is ready · hold {} to talk", self.shortcut.label),
+                            3500,
+                        );
+                    }
+                }
+            }
+            AppEvent::Engine(engine::Event::LoadFailed(error)) => {
+                self.model = Model::Failed(error.clone());
+                self.refresh_tray();
+                return Some(model_help(&error, &self.config));
+            }
+            AppEvent::Engine(engine::Event::Finished { id, result }) => {
+                self.transcribed(id, result)
+            }
+            AppEvent::MicrophoneFailed { id } => {
+                if self
+                    .take
+                    .as_ref()
+                    .is_some_and(|t| t.id == id && t.phase == Phase::Listening)
+                {
+                    self.gesture.reset();
+                    self.end_take(true);
+                    self.overlay
+                        .flash("The microphone stopped · try again", 2800);
+                }
+            }
+            AppEvent::Delivered { id, message } => {
+                if let Some(take) = self.take.as_ref().filter(|t| t.id == id) {
+                    let elapsed = take
+                        .released
+                        .map(|at| at.elapsed().as_secs_f64())
+                        .unwrap_or_default();
+                    self.last_result =
+                        Some(format!("{message} · {elapsed:.1} s after you stopped"));
+                    self.end_take(false);
+                    self.overlay
+                        .flash(&message, if message == "Inserted" { 900 } else { 3500 });
+                }
+            }
+        }
+        None
+    }
+
+    fn apply(&mut self, action: Action) {
+        match action {
+            Action::None => {}
+            Action::Start => {
+                self.begin();
+                if self.take.is_none() {
+                    self.gesture.reset();
+                }
+            }
+            Action::Discard => {
+                // A lone quick tap. Throw the audio away.
+                self.end_take(true);
+                self.overlay.hide();
+            }
+            Action::KeepListening => {
+                self.overlay
+                    .show("Listening · tap to stop", Some(self.level.clone()));
+                self.tray.set(
+                    Look::Listening,
+                    "Presswrite · listening · tap the shortcut to stop",
+                );
+            }
+            Action::Finish => self.finish(),
+        }
+    }
+
+    fn begin(&mut self) {
+        if self.take.is_some() {
+            return;
+        }
+        if let Model::Failed(error) = &self.model {
+            let short: String = error.chars().take(90).collect();
+            self.overlay
+                .flash(&format!("Speech model unavailable · {short}"), 5000);
+            return;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let target = Target::current();
+        self.level.store(0, Ordering::Relaxed);
+        match audio::start(
+            id,
+            &self.engine,
+            self.vocabulary.clone(),
+            cancel.clone(),
+            self.level.clone(),
+        ) {
+            Ok(microphone) => {
+                self.take = Some(Take {
+                    id,
+                    microphone: Some(microphone),
+                    cancel,
+                    target,
+                    phase: Phase::Listening,
+                    released: None,
+                });
+                hook::arm_cancel(true);
+                unsafe { SetTimer(self.window, TIMER_LIMIT, (MAX_SECONDS * 1000) as u32, None) };
+                let label = if matches!(self.model, Model::Loading) {
+                    "Listening · model still loading"
+                } else {
+                    "Listening"
+                };
+                self.overlay.show(label, Some(self.level.clone()));
+                self.tray.set(Look::Listening, "Presswrite · listening");
+            }
+            Err(error) => {
+                cancel.store(true, Ordering::Relaxed);
+                self.overlay.flash(&error, 4000);
+            }
+        }
+    }
+
+    fn finish(&mut self) {
+        let Some(take) = self.take.as_mut().filter(|t| t.phase == Phase::Listening) else {
+            return;
+        };
+        take.microphone = None; // Stops capture; all captured audio is already queued.
+        let released = Instant::now();
+        take.released = Some(released);
+        take.phase = Phase::Transcribing;
+        self.engine.finish(take.id, released);
+        self.gesture.reset();
+        unsafe { KillTimer(self.window, TIMER_LIMIT) };
+        self.overlay.show("Transcribing", None);
+        self.tray.set(Look::Working, "Presswrite · transcribing");
+    }
+
+    fn transcribed(&mut self, id: u64, result: Result<Transcript, String>) {
+        let Some(take) = self
+            .take
+            .as_mut()
+            .filter(|t| t.id == id && t.phase == Phase::Transcribing)
+        else {
+            return;
+        };
+        match result {
+            Ok(transcript) if transcript.text.is_empty() => {
+                self.end_take(false);
+                self.overlay.flash("No speech heard", 1800);
+            }
+            Ok(transcript) => {
+                take.phase = Phase::Inserting;
+                hook::arm_cancel(false);
+                let mut text = transcript.text.clone();
+                if self.config.trailing_space {
+                    text.push(' ');
+                }
+                insert::deliver(id, text, take.target, self.config.restore_clipboard);
+                self.last_text = Some(transcript.text);
+            }
+            Err(error) => {
+                self.end_take(false);
+                self.overlay.flash(&error, 4000);
+            }
+        }
+    }
+
+    fn end_take(&mut self, cancel: bool) {
+        if let Some(take) = self.take.take()
+            && cancel
+        {
+            take.cancel.store(true, Ordering::Relaxed);
+        }
+        hook::arm_cancel(false);
+        unsafe { KillTimer(self.window, TIMER_LIMIT) };
+        self.refresh_tray();
+    }
+
+    fn load_model(&mut self) {
+        let settings = Settings {
+            model: self.config.model_path(&app_folder()),
+            use_gpu: self.config.use_gpu,
+            beam_size: self.config.beam_size.clamp(1, 8),
+        };
+        if self.loaded.as_ref() == Some(&settings) {
+            return;
+        }
+        self.model = Model::Loading;
+        self.loaded = Some(settings.clone());
+        self.engine.load(settings);
+    }
+
+    fn status(&self) -> String {
+        match &self.model {
+            Model::Loading => "Loading the speech model…".into(),
+            Model::Failed(_) => "Speech model unavailable".into(),
+            Model::Ready => format!("Ready · hold {} to talk", self.shortcut.label),
+        }
+    }
+
+    fn refresh_tray(&mut self) {
+        let look = match self.model {
+            Model::Failed(_) => Look::Problem,
+            Model::Loading => Look::Working,
+            Model::Ready => Look::Idle,
+        };
+        let tip = format!("Presswrite · {}", self.status());
+        self.tray.set(look, &tip);
+    }
+
+    fn menu(&self) -> Vec<Item> {
+        let mut items = vec![Item::Label(self.status())];
+        if let Some(result) = &self.last_result {
+            items.push(Item::Label(result.clone()));
+        }
+        items.extend([
+            Item::Separator,
+            Item::Command(
+                COPY_LAST,
+                "Copy Last Dictation".into(),
+                self.last_text.is_some(),
+            ),
+            Item::Command(OPEN_SETTINGS, "Open Settings…".into(), true),
+            Item::Command(
+                RELOAD_SETTINGS,
+                "Reload Settings".into(),
+                self.take.is_none(),
+            ),
+            Item::Command(OPEN_MODELS, "Open Models Folder".into(), true),
+            Item::Separator,
+            Item::Command(QUIT, "Quit Presswrite".into(), true),
+        ]);
+        items
+    }
+
+    fn command(&mut self, command: usize) -> Option<String> {
+        match command {
+            COPY_LAST => {
+                if let Some(text) = &self.last_text {
+                    let copied = insert::write_clipboard_text(text);
+                    self.overlay.flash(
+                        if copied {
+                            "Copied · press Ctrl+V"
+                        } else {
+                            "Clipboard busy · try again"
+                        },
+                        1800,
+                    );
+                }
+            }
+            OPEN_SETTINGS => open(Some("notepad.exe"), &config_path()),
+            RELOAD_SETTINGS => return self.reload(),
+            OPEN_MODELS => {
+                let folder = app_folder().join("models");
+                let _ = std::fs::create_dir_all(&folder);
+                open(None, &folder);
+            }
+            QUIT => {
+                self.end_take(true);
+                unsafe { PostQuitMessage(0) };
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn reload(&mut self) -> Option<String> {
+        let config = match Config::load_or_create(&config_path()) {
+            Ok(config) => config,
+            Err(error) => {
+                return Some(format!("Presswrite kept its previous settings.\n\n{error}"));
+            }
+        };
+        let shortcut = match Shortcut::parse(&config.shortcut) {
+            Ok(shortcut) => shortcut,
+            Err(error) => {
+                return Some(format!("Presswrite kept its previous settings.\n\n{error}"));
+            }
+        };
+        hook::set_shortcut(shortcut.clone());
+        self.gesture.reset();
+        self.vocabulary = Arc::new(Vocabulary::new(&config.vocabulary));
+        self.shortcut = shortcut;
+        self.config = config;
+        self.load_model();
+        self.refresh_tray();
+        self.overlay.flash(
+            &format!("Settings reloaded · hold {} to talk", self.shortcut.label),
+            2500,
+        );
+        None
+    }
+}
+
+fn model_help(error: &str, config: &Config) -> String {
+    if error.starts_with("Model not found") {
+        format!(
+            "{error}\n\nDownload {} from huggingface.co/ggerganov/whisper.cpp into the models folder next to \
+             Presswrite.exe (scripts\\get-model.ps1 does this), then choose Reload Settings from the tray menu.",
+            config.model
+        )
+    } else {
+        format!(
+            "{error}\n\nIf this mentions the GPU, try use_gpu = false in Settings, then Reload Settings."
+        )
+    }
+}

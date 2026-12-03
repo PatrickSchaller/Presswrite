@@ -1,0 +1,333 @@
+//! Puts the transcript where the cursor is, the way you'd do it by hand:
+//! copy, then Ctrl+V. This works in nearly every app, including browsers,
+//! Electron apps and terminals.
+//!
+//! The window and focused control are recorded when you press the shortcut.
+//! If either changed by the time the text is ready, the text is only copied,
+//! so it never lands somewhere you didn't intend. Ported from the routing in
+//! `Sources/Insertion.swift`.
+
+use super::{AppEvent, post, util::wide};
+use std::ffi::c_void;
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HWND};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+};
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+};
+use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+    VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    ES_PASSWORD, GUITHREADINFO, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo,
+    GetWindowLongW, GetWindowThreadProcessId,
+};
+
+/// Where the cursor was when you pressed the shortcut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Target {
+    window: usize,
+    focus: usize,
+    process: u32,
+}
+
+impl Target {
+    pub fn current() -> Option<Self> {
+        unsafe {
+            let window = GetForegroundWindow();
+            if window.is_null() {
+                return None;
+            }
+            let mut process = 0;
+            let thread = GetWindowThreadProcessId(window, &mut process);
+            if process == GetCurrentProcessId() {
+                return None; // Our own tray menu or message box.
+            }
+            let mut info: GUITHREADINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+            let focus = if GetGUIThreadInfo(thread, &mut info) != 0 {
+                info.hwndFocus as usize
+            } else {
+                0
+            };
+            Some(Self {
+                window: window as usize,
+                focus,
+                process,
+            })
+        }
+    }
+}
+
+/// Inserts on a background thread and reports back with `AppEvent::Delivered`.
+pub fn deliver(id: u64, text: String, target: Option<Target>, restore_clipboard: bool) {
+    std::thread::spawn(move || {
+        let message = insert(&text, target, restore_clipboard);
+        post(AppEvent::Delivered { id, message });
+    });
+}
+
+fn insert(text: &str, target: Option<Target>, restore_clipboard: bool) -> String {
+    let Some(target) = target else {
+        return copy_only(text, "No text field was focused");
+    };
+    if is_password_field(target.focus as HWND) {
+        return "Password field · nothing inserted".into();
+    }
+    if is_elevated(target.process) && !is_elevated(unsafe { GetCurrentProcessId() }) {
+        // Windows blocks simulated keys into apps running as administrator.
+        return copy_only(text, "That app runs as administrator");
+    }
+    // Shift, Alt or Win still held from the shortcut would turn Ctrl+V into
+    // another command. Wait for them to come up.
+    if !wait_for_modifiers_released(Duration::from_secs(2)) {
+        return copy_only(text, "Shortcut keys still held");
+    }
+    if Target::current() != Some(target) {
+        return copy_only(text, "Focus changed");
+    }
+
+    let previous = if restore_clipboard {
+        read_clipboard_text()
+    } else {
+        None
+    };
+    if !write_clipboard_text(text) {
+        return "Clipboard busy · try again".into();
+    }
+    let ours = unsafe { GetClipboardSequenceNumber() };
+    if Target::current() != Some(target) {
+        return "Focus changed · copied, press Ctrl+V".into();
+    }
+    if !send_paste() {
+        return "Paste was blocked · copied, press Ctrl+V".into();
+    }
+    if let Some(previous) = previous {
+        // Give the app time to read the clipboard before putting yours back,
+        // and leave it alone if anything else has written to it since.
+        std::thread::sleep(Duration::from_millis(450));
+        if unsafe { GetClipboardSequenceNumber() } == ours {
+            write_clipboard_text(&previous);
+        }
+    }
+    "Inserted".into()
+}
+
+fn copy_only(text: &str, reason: &str) -> String {
+    if write_clipboard_text(text) {
+        format!("{reason} · copied, press Ctrl+V")
+    } else {
+        format!("{reason} · clipboard busy")
+    }
+}
+
+fn key_down(key: u16) -> bool {
+    unsafe { GetAsyncKeyState(key as i32) as u16 & 0x8000 != 0 }
+}
+
+fn wait_for_modifiers_released(limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    loop {
+        if ![VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]
+            .into_iter()
+            .any(key_down)
+        {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn send_paste() -> bool {
+    let key = |vk: u16, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    // If you're still holding Ctrl, don't release it for you.
+    let ctrl_held = key_down(VK_CONTROL);
+    let mut inputs = Vec::with_capacity(4);
+    if !ctrl_held {
+        inputs.push(key(VK_CONTROL, false));
+    }
+    inputs.push(key(VK_V, false));
+    inputs.push(key(VK_V, true));
+    if !ctrl_held {
+        inputs.push(key(VK_CONTROL, true));
+    }
+    let sent = unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
+    sent as usize == inputs.len()
+}
+
+/// Sends a key with no meaning (0xE8 is unassigned) so a lone Alt or Win
+/// release doesn't activate the menu bar or Start.
+pub fn send_menu_mask() {
+    let key = |up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: 0xE8,
+                wScan: 0,
+                dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let inputs = [key(false), key(true)];
+    unsafe { SendInput(2, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+}
+
+fn is_password_field(focus: HWND) -> bool {
+    if focus.is_null() {
+        return false;
+    }
+    let mut class = [0u16; 32];
+    let length = unsafe { GetClassNameW(focus, class.as_mut_ptr(), class.len() as i32) };
+    let class = String::from_utf16_lossy(&class[..length.max(0) as usize]);
+    let style = unsafe { GetWindowLongW(focus, GWL_STYLE) } as u32;
+    class.eq_ignore_ascii_case("Edit") && style & ES_PASSWORD as u32 != 0
+}
+
+fn is_elevated(process: u32) -> bool {
+    unsafe {
+        let own = process == GetCurrentProcessId();
+        let handle = if own {
+            GetCurrentProcess()
+        } else {
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process)
+        };
+        if handle.is_null() {
+            return false;
+        }
+        let mut token: HANDLE = std::ptr::null_mut();
+        let mut elevated = false;
+        if OpenProcessToken(handle, TOKEN_QUERY, &mut token) != 0 {
+            let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+            let mut size = 0;
+            if GetTokenInformation(
+                token,
+                TokenElevation,
+                &mut elevation as *mut _ as *mut c_void,
+                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                &mut size,
+            ) != 0
+            {
+                elevated = elevation.TokenIsElevated != 0;
+            }
+            CloseHandle(token);
+        }
+        if !own {
+            CloseHandle(handle);
+        }
+        elevated
+    }
+}
+
+/// The clipboard can be briefly held by another app; retry for a moment.
+fn open_clipboard() -> bool {
+    for _ in 0..20 {
+        if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
+pub fn read_clipboard_text() -> Option<String> {
+    unsafe {
+        if IsClipboardFormatAvailable(CF_UNICODETEXT as u32) == 0 || !open_clipboard() {
+            return None;
+        }
+        let handle = GetClipboardData(CF_UNICODETEXT as u32);
+        let mut text = None;
+        if !handle.is_null() {
+            let data = GlobalLock(handle) as *const u16;
+            if !data.is_null() {
+                let mut length = 0;
+                while *data.add(length) != 0 {
+                    length += 1;
+                }
+                text = Some(String::from_utf16_lossy(std::slice::from_raw_parts(
+                    data, length,
+                )));
+                GlobalUnlock(handle);
+            }
+        }
+        CloseClipboard();
+        text
+    }
+}
+
+/// Writes text and asks Windows to keep it out of clipboard history and
+/// cloud sync, so dictations don't pile up in Win+V.
+pub fn write_clipboard_text(text: &str) -> bool {
+    unsafe {
+        if !open_clipboard() {
+            return false;
+        }
+        EmptyClipboard();
+        let ok = set_data(CF_UNICODETEXT as u32, &wide(text)) && {
+            let exclude = RegisterClipboardFormatW(
+                wide("ExcludeClipboardContentFromMonitorProcessing").as_ptr(),
+            );
+            let history = RegisterClipboardFormatW(wide("CanIncludeInClipboardHistory").as_ptr());
+            let cloud = RegisterClipboardFormatW(wide("CanUploadToCloudClipboard").as_ptr());
+            set_data(exclude, &[0u16]);
+            set_data(history, &[0u16, 0]); // DWORD 0
+            set_data(cloud, &[0u16, 0]);
+            true
+        };
+        CloseClipboard();
+        ok
+    }
+}
+
+unsafe fn set_data(format: u32, data: &[u16]) -> bool {
+    unsafe {
+        let bytes = std::mem::size_of_val(data);
+        let memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if memory.is_null() {
+            return false;
+        }
+        let pointer = GlobalLock(memory) as *mut u16;
+        if pointer.is_null() {
+            GlobalFree(memory);
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(data.as_ptr(), pointer, data.len());
+        GlobalUnlock(memory);
+        if SetClipboardData(format, memory).is_null() {
+            GlobalFree(memory);
+            return false;
+        }
+        true // The clipboard owns the memory now.
+    }
+}

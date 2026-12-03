@@ -1,0 +1,137 @@
+//! Runs a WAV file through the same speech engine as the app.
+//!
+//!   presswrite-transcribe recording.wav [--model PATH] [--cpu] [--beam N] [--raw] [--realtime]
+//!
+//! `--realtime` feeds the audio at speaking pace, like the microphone, and
+//! reports how many sections were already decoded when "you let go".
+//! Whisper's own log, including whether it found the GPU, goes to stderr.
+
+use presswrite::config::{DEFAULT_MODEL, resolve_model};
+use presswrite::engine::{Engine, Event, Settings};
+use presswrite::vocabulary::{DEFAULTS, Vocabulary};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
+
+fn main() {
+    if let Err(message) = run() {
+        eprintln!("{message}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<(), String> {
+    let mut args = std::env::args().skip(1);
+    let mut wav: Option<PathBuf> = None;
+    let mut model: Option<PathBuf> = None;
+    let (mut use_gpu, mut beam_size, mut raw, mut realtime) = (true, 5, false, false);
+    let mut vocabulary = DEFAULTS.to_string();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--model" => model = args.next().map(PathBuf::from),
+            "--cpu" => use_gpu = false,
+            "--beam" => {
+                beam_size = args
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .ok_or("--beam needs a number")?
+            }
+            "--vocabulary" => vocabulary = args.next().unwrap_or_default(),
+            "--raw" => raw = true,
+            "--realtime" => realtime = true,
+            "-h" | "--help" => {
+                println!(
+                    "presswrite-transcribe <file.wav> [--model PATH] [--cpu] [--beam N] [--vocabulary TEXT] [--raw] [--realtime]"
+                );
+                return Ok(());
+            }
+            _ if wav.is_none() && !arg.starts_with("--") => wav = Some(PathBuf::from(arg)),
+            _ => return Err(format!("Unknown argument {arg}. Try --help.")),
+        }
+    }
+    let wav = wav.ok_or("Pass a WAV file. Try --help.")?;
+    let app_folder = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from))
+        .unwrap_or_default();
+    let model = model.unwrap_or_else(|| resolve_model(DEFAULT_MODEL, &app_folder));
+
+    let (samples, rate) = read_wav(&wav)?;
+    let (events, received) = channel();
+    let engine = Engine::start(move |event| {
+        let _ = events.send(event);
+    });
+    engine.load(Settings {
+        model,
+        use_gpu,
+        beam_size,
+    });
+    match received.recv().map_err(|e| e.to_string())? {
+        Event::Loaded { seconds } => eprintln!("Model ready in {seconds:.2} s"),
+        Event::LoadFailed(error) => return Err(error),
+        Event::Finished { .. } => unreachable!(),
+    }
+
+    engine.begin(
+        1,
+        rate,
+        Arc::new(Vocabulary::new(&vocabulary)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let chunk = (rate / 10) as usize; // 100 ms, like a microphone buffer
+    let started = Instant::now();
+    for (index, piece) in samples.chunks(chunk).enumerate() {
+        if realtime {
+            let due = started + Duration::from_secs_f64((index * chunk) as f64 / rate as f64);
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        }
+        engine.audio(1, piece.to_vec());
+    }
+    engine.finish(1, Instant::now());
+    let Event::Finished { result, .. } = received.recv().map_err(|e| e.to_string())? else {
+        return Err("Unexpected engine event".into());
+    };
+    let transcript = result?;
+    println!(
+        "{}",
+        if raw {
+            &transcript.raw
+        } else {
+            &transcript.text
+        }
+    );
+    eprintln!(
+        "{:.1} s of audio · {}/{} sections ready on release · {:.2} s from release to text",
+        transcript.audio_seconds,
+        transcript.ready_on_release,
+        transcript.sections,
+        transcript.release_to_text.as_secs_f64()
+    );
+    Ok(())
+}
+
+/// Any PCM or float WAV; channels are mixed to mono.
+fn read_wav(path: &PathBuf) -> Result<(Vec<f32>, u32), String> {
+    let mut reader =
+        hound::WavReader::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let spec = reader.spec();
+    let interleaved: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => reader.samples::<f32>().collect::<Result<_, _>>(),
+        hound::SampleFormat::Int => {
+            let scale = 1.0 / (1u64 << (spec.bits_per_sample - 1)) as f32;
+            reader
+                .samples::<i32>()
+                .map(|s| s.map(|v| v as f32 * scale))
+                .collect::<Result<_, _>>()
+        }
+    }
+    .map_err(|e| e.to_string())?;
+    let channels = spec.channels.max(1) as usize;
+    let mono = interleaved
+        .chunks(channels)
+        .map(|frame| frame.iter().sum::<f32>() / channels as f32)
+        .collect();
+    Ok((mono, spec.sample_rate))
+}

@@ -33,7 +33,7 @@ Use `--transcribe-raw` on WAV files for the recognition output or `--transcribe-
 
 ## Build and evaluate
 
-See [WINDOWS_PORT.md](WINDOWS_PORT.md) for the Windows handoff and build milestones.
+The Windows app is in [`windows/`](windows/README.md). Its README covers building and running it.
 
 Use macOS 14 or newer and current Xcode Command Line Tools. The optional Apple Intelligence integration compiles when the SDK includes Foundation Models and runs on supported macOS 26+ systems. The first build downloads checksum-verified upstream dependencies. Rebuilds reuse the project cache.
 
