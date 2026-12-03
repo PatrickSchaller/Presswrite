@@ -1,4 +1,4 @@
-//! Hold, tap and double-tap handling. Ported from `Sources/DictationGesture.swift`.
+//! Hold, tap and double-tap handling. Ported from `mac/Sources/DictationGesture.swift`.
 //!
 //! - Hold the shortcut, speak, release: `Start` then `Finish`.
 //! - A lone quick tap: `Start` then `Discard`.
@@ -110,7 +110,7 @@ impl Gesture {
 mod tests {
     use super::{Action::*, Gesture, Source::*};
 
-    // Same sequence as Tests/DictationGestureChecks.swift.
+    // Same sequence as mac/Tests/DictationGestureChecks.swift.
     #[test]
     fn matches_mac_behavior() {
         let mut g = Gesture::default();

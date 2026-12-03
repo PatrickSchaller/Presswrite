@@ -1,4 +1,4 @@
-//! Pause-aware sectioning. Ported from `Sources/PauseSegmenter.swift`.
+//! Pause-aware sectioning. Ported from `mac/Sources/PauseSegmenter.swift`.
 //!
 //! Short dictations stay in one piece. Once a take passes ten seconds, it is
 //! cut in the middle of a sustained pause so earlier sections can be
@@ -137,7 +137,7 @@ mod tests {
         parts.iter().flat_map(|p| p.iter().copied()).collect()
     }
 
-    // Same cases as Tests/PauseSegmenterChecks.swift.
+    // Same cases as mac/Tests/PauseSegmenterChecks.swift.
     #[test]
     fn short_take_stays_whole() {
         let speech = vec![0.08f32; 7 * RATE];

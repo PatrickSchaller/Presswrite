@@ -4,7 +4,7 @@ Hold a shortcut, talk, and let go. Presswrite types what you said wherever your 
 
 By default it uses NVIDIA's [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) model through ONNX Runtime: English only, accurate, and fast on an ordinary laptop CPU (about 0.3 s for a short phrase). [Silero](https://github.com/snakers4/silero-vad) voice detection trims the silence before and after you speak, and ignores takes with no speech. Whisper models through [whisper.cpp](https://github.com/ggml-org/whisper.cpp) are still available, and can use a graphics card through Vulkan.
 
-This is a Rust port of the macOS app in `../Sources`. Gestures, pause-aware sections, vocabulary fixes, and light cleanup all behave like they do on the Mac.
+This is a Rust port of the macOS app in [`../mac`](../mac/README.md). Gestures, pause-aware sections, vocabulary fixes, and light cleanup all behave like they do on the Mac.
 
 ## Install
 

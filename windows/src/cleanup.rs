@@ -1,4 +1,4 @@
-//! Light, deterministic cleanup. Ported from `Cleanup.light` in `Sources/Cleanup.swift`.
+//! Light, deterministic cleanup. Ported from `Cleanup.light` in `mac/Sources/Cleanup.swift`.
 //!
 //! Removes hesitation sounds, collapses an adjacent repeated "and"/"the", and
 //! applies explicit weekday corrections such as "Tuesday. Actually, make that
@@ -89,7 +89,7 @@ mod tests {
         }
     }
 
-    // Same cases as Tests/CleanupChecks.swift.
+    // Same cases as mac/Tests/CleanupChecks.swift.
     #[test]
     fn matches_mac_behavior() {
         let trace = "Okay, well, I'm gonna say some more things. Hopefully this time you can see TraceGains as its own thing. And also I need to remind me on ";

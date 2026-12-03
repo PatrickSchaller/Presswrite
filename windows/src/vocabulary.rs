@@ -1,4 +1,4 @@
-//! Work vocabulary. Ported from `Sources/WorkVocabulary.swift`.
+//! Work vocabulary. Ported from `mac/Sources/WorkVocabulary.swift`.
 //!
 //! The setting is a comma- or newline-separated list. A plain term such as
 //! `TraceGains` is a spelling hint for Whisper and also fixes its casing in
@@ -120,7 +120,7 @@ impl Vocabulary {
 mod tests {
     use super::*;
 
-    // Same cases as the vocabulary part of Tests/InsertionChecks.swift.
+    // Same cases as the vocabulary part of mac/Tests/InsertionChecks.swift.
     #[test]
     fn matches_mac_behavior() {
         let v = Vocabulary::new(DEFAULTS);

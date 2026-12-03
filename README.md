@@ -40,11 +40,12 @@ That's it. Presswrite lives in the notification area next to the clock.
 The Mac app is built from source for now. With macOS 14 or later and the Xcode Command Line Tools:
 
 ```sh
+cd mac
 ./scripts/build.sh
 ./scripts/package.sh dist/Presswrite.app
 ```
 
-Open the disk image, drag Presswrite to Applications, and allow Microphone and Accessibility access when it asks. The default shortcut is **Control–Shift–Space**. See the [Mac guide](docs/mac.md) for details.
+Open the disk image, drag Presswrite to Applications, and allow Microphone and Accessibility access when it asks. The default shortcut is **Control–Shift–Space**. See the [Mac guide](mac/README.md) for details.
 
 ## How to use it
 
@@ -81,12 +82,12 @@ Long dictations are recognized in pieces while you're still talking, so even a l
 ## For developers
 
 - [Windows guide](windows/README.md): building from source, settings, troubleshooting, and how the code fits together. The Windows app is written in Rust.
-- [Mac guide](docs/mac.md): building, evaluating models, and version history. The Mac app is written in Swift.
+- [Mac guide](mac/README.md): building, evaluating models, and version history. The Mac app is written in Swift.
 
 ## Credits
 
 Presswrite is Patrick Schaller's project. He built the Mac app, and the Windows version was written with Claude, his AI coding assistant.
 
-It stands on great open work: [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) by NVIDIA (CC-BY-4.0), [Silero VAD](https://github.com/snakers4/silero-vad), [whisper.cpp](https://github.com/ggml-org/whisper.cpp), [ONNX Runtime](https://onnxruntime.ai), and [transcribe-rs](https://github.com/cjpais/transcribe-rs) from the [Handy](https://github.com/cjpais/Handy) dictation app. Third-party notices are in [Notices](Notices) and the [Windows guide](windows/README.md#credits).
+It stands on great open work: [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) by NVIDIA (CC-BY-4.0), [Silero VAD](https://github.com/snakers4/silero-vad), [whisper.cpp](https://github.com/ggml-org/whisper.cpp), [ONNX Runtime](https://onnxruntime.ai), and [transcribe-rs](https://github.com/cjpais/transcribe-rs) from the [Handy](https://github.com/cjpais/Handy) dictation app. Third-party notices are in [mac/Notices](mac/Notices) and the [Windows guide](windows/README.md#credits).
 
 Presswrite is released under the [MIT license](LICENSE).

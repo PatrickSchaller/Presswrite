@@ -1,0 +1,59 @@
+# Builds the Mac app with mac/scripts/build.sh on a real Mac, runs the
+# behavior checks in mac/Tests, and packages the disk image.
+name: Mac
+
+on:
+  push:
+    branches:
+      - '**'
+    paths:
+      - 'mac/**'
+      - '.github/workflows/mac.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: mac
+    steps:
+      - uses: actions/checkout@v4
+
+      # whisper.cpp, llama.cpp and the models build.sh downloads.
+      - uses: actions/cache@v4
+        with:
+          path: mac/.build/deps
+          key: mac-deps-${{ hashFiles('mac/scripts/build.sh') }}
+
+      - name: Build with scripts/build.sh
+        run: ./scripts/build.sh
+
+      - name: Run the checks in Tests
+        run: |
+          frameworks=.build/deps/build-apple/whisper.xcframework/macos-arm64_x86_64
+          sources=$(ls Sources/*.swift | grep -v '^Sources/main.swift$')
+          for check in Tests/*.swift; do
+            name=$(basename "$check" .swift)
+            swiftc -swift-version 5 -module-cache-path .build/ModuleCache \
+              -F "$frameworks" -framework whisper -Xlinker -rpath -Xlinker "$PWD/$frameworks" \
+              $sources "$check" -o ".build/$name"
+            ".build/$name"
+            echo "$name passed"
+          done
+
+      - name: Package the disk image with scripts/package.sh
+        run: ./scripts/package.sh dist/Presswrite.app
+
+      - name: Upload the disk image
+        uses: actions/upload-artifact@v4
+        with:
+          name: presswrite-mac
+          path: mac/dist/*.dmg
+          if-no-files-found: error
+          retention-days: 30

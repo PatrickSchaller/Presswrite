@@ -4,7 +4,7 @@
 //! talk, it resamples microphone audio to 16 kHz and decodes completed
 //! sections (see `segmenter`), so only the last few seconds are left when you
 //! release. Ported from `Transcriber` and `TranscriptionSession` in
-//! `Sources/Transcription.swift`.
+//! `mac/Sources/Transcription.swift`.
 
 use crate::cleanup;
 use crate::resample::Resampler;
