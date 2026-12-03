@@ -40,6 +40,8 @@ The script checks for the tools above and lists anything missing. It then builds
 
 The build happens in `C:\pw-build`. whisper.cpp's GPU shader build nests folders so deeply that a build folder inside the repository goes past Windows' 260-character path limit.
 
+`.cargo/config.toml` sets two whisper.cpp build options that `cargo` picks up on its own: compiler optimization, which the Visual Studio build otherwise leaves out (about 30 times slower), and a portable CPU target (AVX2), so a build runs on any x64 PC from the last ten years.
+
 If PowerShell says running scripts is disabled, use `powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1`.
 
 To build by hand, keep the build folder short, then copy the exes next to `models`:

@@ -67,6 +67,7 @@ jobs:
           name: presswrite-windows
           path: |
             windows/app/*.exe
+            windows/app/*.pdb
             windows/scripts/get-model.ps1
             windows/README.md
           if-no-files-found: error

@@ -72,6 +72,11 @@ foreach ($exe in 'presswrite.exe', 'presswrite-transcribe.exe') {
         throw "Couldn't replace $exe in $app. Quit Presswrite from its tray menu, then run this again."
     }
 }
+# Symbols, so a crash in the log names the functions involved.
+foreach ($pdb in 'presswrite.pdb', 'presswrite_transcribe.pdb') {
+    $path = Join-Path $env:CARGO_TARGET_DIR "release\$pdb"
+    if (Test-Path $path) { Copy-Item -Force $path $app }
+}
 
 & (Join-Path $PSScriptRoot 'get-model.ps1')
 

@@ -10,7 +10,7 @@ use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPA
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CLEARTYPE_QUALITY, CreateFontW, CreateRoundRectRgn, CreateSolidBrush,
     DEFAULT_CHARSET, DT_CALCRECT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW,
-    EndPaint, FW_SEMIBOLD, FillRect, GetDC, GetMonitorInfoW, HFONT, InvalidateRect,
+    EndPaint, FW_SEMIBOLD, FillRect, GetDC, GetMonitorInfoW, HDC, HFONT, InvalidateRect,
     MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, PAINTSTRUCT, ReleaseDC, SelectObject,
     SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
 };
@@ -155,11 +155,9 @@ impl Overlay {
                     right: 0,
                     bottom: 0,
                 };
-                let mut text = state.text.clone();
-                DrawTextW(
+                draw_text(
                     dc,
-                    text.as_mut_ptr(),
-                    text.len() as i32,
+                    &state.text,
                     &mut rect,
                     DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
                 );
@@ -279,11 +277,9 @@ unsafe fn paint(window: HWND) {
                 right: client.right - s(12.0),
                 bottom: client.bottom,
             };
-            let mut text = state.text.clone();
-            DrawTextW(
+            draw_text(
                 dc,
-                text.as_mut_ptr(),
-                text.len() as i32,
+                &state.text,
                 &mut rect,
                 DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
             );
@@ -291,4 +287,15 @@ unsafe fn paint(window: HWND) {
         });
         EndPaint(window, &paint);
     }
+}
+
+/// Windows can paint the overlay before it has any text. DrawTextW reads the
+/// text even when the length is 0, and an empty Vec's pointer is only a
+/// placeholder, so that crashed the app at startup.
+unsafe fn draw_text(dc: HDC, text: &[u16], rect: &mut RECT, format: u32) {
+    if text.is_empty() {
+        return;
+    }
+    let mut text = text.to_vec(); // DrawTextW takes a mutable buffer.
+    unsafe { DrawTextW(dc, text.as_mut_ptr(), text.len() as i32, rect, format) };
 }

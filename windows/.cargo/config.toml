@@ -5,3 +5,7 @@
 # leaves a flag alone once it's set. These flags work with MSVC, gcc and clang.
 CMAKE_C_FLAGS_RELEASE = "-O2 -DNDEBUG"
 CMAKE_CXX_FLAGS_RELEASE = "-O2 -DNDEBUG"
+# Build whisper.cpp for any x64 CPU from the last ten years (AVX2, FMA, F16C)
+# rather than for the CPU of the machine that builds it. A build from a
+# machine with AVX-512 would otherwise crash on most desktop Intel CPUs.
+GGML_NATIVE = "OFF"
