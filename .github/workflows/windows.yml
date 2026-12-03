@@ -7,6 +7,9 @@ name: Windows
 
 on:
   push:
+    # Listing tags below would otherwise stop branch pushes from running this.
+    branches:
+      - '**'
     paths:
       - 'windows/**'
       - '.github/workflows/windows.yml'
