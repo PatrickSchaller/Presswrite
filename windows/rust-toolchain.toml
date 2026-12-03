@@ -1,0 +1,7 @@
+[toolchain]
+# ort-sys 2.0.0-rc.12, which transcribe-rs 0.3.12 needs, copies DirectML.dll next
+# to the exe by counting folders up from its build output. Rust 1.100 changed
+# that folder layout, and the copy fails there. Rust 1.97 works. Move on once
+# transcribe-rs supports a newer ort.
+channel = "1.97.0"
+components = ["rustfmt", "clippy"]

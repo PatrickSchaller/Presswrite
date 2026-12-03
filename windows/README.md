@@ -1,0 +1,204 @@
+# Presswrite for Windows
+
+Hold a shortcut, talk, and let go. Presswrite types what you said wherever your cursor is. Speech recognition runs on your PC, and nothing is sent anywhere.
+
+By default it uses NVIDIA's [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) model through ONNX Runtime: English only, accurate, and fast on an ordinary laptop CPU (about 0.3 s for a short phrase). [Silero](https://github.com/snakers4/silero-vad) voice detection trims the silence before and after you speak, and ignores takes with no speech. Whisper models through [whisper.cpp](https://github.com/ggml-org/whisper.cpp) are still available, and can use a graphics card through Vulkan.
+
+This is a Rust port of the macOS app in `../Sources`. Gestures, pause-aware sections, vocabulary fixes, and light cleanup all behave like they do on the Mac.
+
+## Install
+
+1. Open the repository's **Releases** page and download **PresswriteSetup-<version>.exe** from the latest Windows release.
+2. Run it. If SmartScreen says it protected your PC, choose **More info**, then **Run anyway**: the installer isn't code-signed.
+3. Setup installs for your account only, so it doesn't ask for administrator rights. It downloads the speech model (about 660 MB) the first time, and offers to start Presswrite when you sign in.
+
+Presswrite goes in `%LOCALAPPDATA%\Programs\Presswrite`, with a Start menu entry. To update, run a newer installer: it closes Presswrite, replaces it, and keeps the model and your settings. To remove it, use Settings › Apps › Installed apps. Your settings and log in `%APPDATA%\Presswrite` stay.
+
+It needs two things most PCs already have. If Windows says `VCRUNTIME140.dll` or `MSVCP140.dll` is missing, install the Visual C++ runtime with `winget install Microsoft.VCRedist.2015+.x64`. If it says `vulkan-1.dll` is missing, update your graphics driver, which installs it.
+
+### Publishing a release
+
+Push a tag named after the version in `Cargo.toml`, for example `windows-v0.1.0`. The GitHub Actions workflow builds and tests everything, builds the installer with [Inno Setup](https://jrsoftware.org/isinfo.php) from `installer/presswrite.iss`, installs it silently to check it works, and publishes a pre-release with the installer attached.
+
+### Test builds
+
+Every push that changes `windows/` also makes a test build. In the repository's **Actions** tab, open a green **Windows** run and download **presswrite-installer** (the installer) or **presswrite-windows** (the app as a zip) from the bottom of its Summary page. Each is kept for 30 days. For the zip: unblock it (Properties › Unblock) before extracting, run `powershell -ExecutionPolicy Bypass -File .\scripts\get-model.ps1` in the extracted folder, then start `app\presswrite.exe`.
+
+## Build
+
+Install these once, then open a **new** terminal so it sees the updated `PATH` and `VULKAN_SDK`:
+
+| Tool | Why | Install |
+| --- | --- | --- |
+| Visual Studio 2022 or 2026, or its Build Tools, with **Desktop development with C++** | The C++ compiler for whisper.cpp, and the linker for Rust | Visual Studio Installer |
+| Rust | Builds the app | `winget install Rustlang.Rustup` |
+| CMake | Builds whisper.cpp | `winget install Kitware.CMake` |
+| LLVM | `bindgen` reads whisper.cpp's C header with libclang | `winget install LLVM.LLVM` |
+| Vulkan SDK | Compiles the GPU shaders. Your graphics driver already provides the Vulkan runtime. | `winget install KhronosGroup.VulkanSDK` |
+
+Then, from this `windows` folder:
+
+```powershell
+.\scripts\build.ps1
+```
+
+The script checks for the tools above and lists anything missing. It then builds with `cargo build --release --features vulkan`. The finished app goes in the `app` folder: `presswrite.exe`, `presswrite-transcribe.exe`, `DirectML.dll` (which ONNX Runtime needs beside them), and `models\` with the speech and voice detection models (SHA-256 checked). The first build compiles whisper.cpp and its shaders and downloads ONNX Runtime, which is linked into the exe, so it takes a few minutes. Later builds take seconds.
+
+`rust-toolchain.toml` pins Rust 1.97, which `rustup` installs on its own. A build dependency of ONNX Runtime fails on newer Rust versions.
+
+The build happens in `C:\pw-build`. whisper.cpp's GPU shader build nests folders so deeply that a build folder inside the repository goes past Windows' 260-character path limit.
+
+`.cargo/config.toml` sets two whisper.cpp build options that `cargo` picks up on its own: compiler optimization, which the Visual Studio build otherwise leaves out (about 30 times slower), and a portable CPU target (AVX2), so a build runs on any x64 PC from the last ten years.
+
+If PowerShell says running scripts is disabled, use `powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1`.
+
+To build by hand, keep the build folder short, then copy the exes next to `models`:
+
+```powershell
+$env:CARGO_TARGET_DIR = 'C:\pw-build'
+cargo build --release --features vulkan
+Copy-Item C:\pw-build\release\presswrite*.exe, C:\pw-build\release\*.dll app\
+```
+
+Other builds:
+
+- `.\scripts\build.ps1 -Cpu` builds without GPU support and doesn't need the Vulkan SDK.
+- On an NVIDIA card, `cargo build --release --features cuda` with the [CUDA Toolkit](https://developer.nvidia.com/cuda-downloads) installed may be faster than Vulkan. That build hasn't been tried yet.
+
+## Run
+
+Start `app\presswrite.exe`. A tray icon appears, and once the model loads you'll see **Presswrite is ready · hold Ctrl+Shift+Space to talk**.
+
+| Do this | What happens |
+| --- | --- |
+| Hold **Ctrl+Shift+Space** (or your mouse shortcut), talk, let go | The text goes in at your cursor |
+| Tap the shortcut quickly | Nothing. A tap is discarded. |
+| Double-tap the shortcut | Hands-free: keeps listening until you tap again |
+| Press **Escape** while listening or transcribing | Cancels |
+
+To change the shortcut, choose **Keyboard Shortcut…** from the tray menu, press the keys you want, and click **Save**. To use a modifier on its own, like Left Ctrl, press and release just that key. It still works in other shortcuts: listening starts once you've held it alone for 0.2 s, and pressing another key or clicking while you hold it (Ctrl+C, Ctrl+click) cancels quietly. The Fn key can't be used: on almost every Windows keyboard it never reaches Windows.
+
+The pickers follow your Windows light or dark mode (Settings › Personalization › Colors).
+
+**Mouse Shortcut…** works the same way: click a side button (or the middle button) to dictate with it, alongside the keyboard shortcut. Presswrite swallows that button, so the side button no longer goes Back in your browser. A left or right click needs a modifier, like Ctrl+click. **Turn Off** removes the mouse shortcut. Windows itself knows only two side buttons; mice with more buttons, and mouse software like Logitech Options+, send a key for them instead (often Browser Back or an F-key). The picker records that key, and it works the same way.
+
+A dictation can run for up to 3 minutes. Long dictations are cut at natural pauses, and each section is transcribed in the background while you talk, so text arrives soon after you let go. Decoded alone, a section ends with a period and the next starts with a capital, even if you only paused mid-sentence. So Parakeet keeps the first 20 seconds in one piece (Whisper cuts after 10), and decodes the last 4 seconds before each cut again with the next section, joining the two at a pause where both decodes had context.
+
+The tray icon is cyan when ready, red while listening, amber while transcribing or loading, and grey if the model couldn't load. Windows 11 may tuck a new icon under the **^** arrow next to the clock. Drag it onto the taskbar to keep it in view. Right-click it for:
+
+- **Copy Last Dictation**
+- **Keyboard Shortcut…** and **Mouse Shortcut…**
+- **Microphone** lists your input devices. **Windows Default** follows Settings › System › Sound.
+- **Open Settings…** opens `%APPDATA%\Presswrite\config.toml` in Notepad.
+- **Reload Settings** applies your changes without restarting.
+- **Open Models Folder**
+- **Open Log** shows what Presswrite did and how long each step took. It never records what you said.
+- **Quit Presswrite**
+
+The installer can start Presswrite when you sign in. Otherwise, press Win+R, type `shell:startup`, and put a shortcut to `presswrite.exe` in that folder.
+
+The `app` folder holds everything Presswrite needs, so you can move it anywhere. To update, quit Presswrite, then run `.\scripts\build.ps1` again or replace the exes with a newer download.
+
+## Settings
+
+`%APPDATA%\Presswrite\config.toml` is created on first run. Its comments explain each setting:
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| `shortcut` | `"Ctrl+Shift+Space"` | Also accepts keys like `"F13"` and `"CapsLock"`, which then only do dictation, or a modifier on its own like `"LeftCtrl"` or `"RightAlt"`, which keeps working in other shortcuts. |
+| `mouse_shortcut` | `""` (off) | `"Mouse4"` and `"Mouse5"` are the side buttons, `"MiddleClick"` the wheel. Left and right clicks need a modifier: `"Ctrl+LeftClick"`. Or the key your mouse software sends for a button, like `"BrowserBack"` or `"F13"`. |
+| `microphone` | `""` | A microphone's name, as the tray menu lists it. Empty uses the Windows default. If it's unplugged, the default is used. |
+| `model` | `"parakeet-tdt-0.6b-v2-int8"` | A name in `models`, or a full path. A folder is a Parakeet model, a `.bin` file a Whisper model. |
+| `use_gpu` | `true` | Whisper only. Set `false` to force the CPU. |
+| `beam_size` | `5` | Whisper only. `1` is fastest. Higher values can fix a word or two. |
+| `vocabulary` | your work terms | `heard -> correct` fixes a recurring mistake. With Whisper, plain terms also help spelling. |
+| `restore_clipboard` | `true` | Puts what was on your clipboard back after pasting: text, images, files |
+| `trailing_space` | `true` | Adds a space so the next dictation doesn't run into this one |
+
+### Models
+
+| Model | Size | Notes |
+| --- | --- | --- |
+| `parakeet-tdt-0.6b-v2-int8` | 661 MB | The default. English only. About 0.3 s for a short phrase on a laptop CPU, and more accurate than Whisper large-v3 on the [Open ASR Leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard). Takes no spelling hints. |
+| `ggml-large-v3-turbo-q8_0.bin` | 874 MB | Whisper's most accurate. Fast with a separate graphics card, several seconds per phrase without one. |
+| `ggml-small.en-q8_0.bin` | 264 MB | A smaller Whisper model that runs on any CPU |
+
+To switch, download the model with `.\scripts\get-model.ps1 <name>` (for example `large-v3-turbo-q8_0`), set `model` to its name in Settings, and choose **Reload Settings**. `get-model.ps1` without a name gets Parakeet.
+
+## How text gets in
+
+Presswrite puts the text on the clipboard and sends Ctrl+V to the window that was focused when you pressed the shortcut. Dictated text is kept out of clipboard history (Win+V) and cloud clipboard. Whatever was on the clipboard before (text, an image, copied files, formatted text) comes back 0.8 s later, unless something else changed the clipboard in the meantime. Presswrite saves it while you talk, so a big copy doesn't slow down the paste. Old-style bitmap and metafile formats aren't saved; Windows recreates bitmaps from the image data that is.
+
+Sometimes the text is copied instead of pasted. The overlay tells you which case you hit:
+
+- **Window changed**: you switched to another window while it was transcribing. Clicking elsewhere in the same window is fine; the text goes where your cursor is.
+- **Password field · nothing inserted**: Presswrite won't put dictation into a password box.
+
+Windows keeps normal apps from seeing keys typed into an app running as administrator. While one is in front, the shortcut goes to that app and Presswrite doesn't hear it. To dictate into admin apps, run Presswrite as administrator too.
+
+## If something's not right
+
+Open the log from the tray menu first. It records each step with timings, which usually points to the cause.
+
+- **"No speech heard" every time**: check Settings › Privacy & security › Microphone, and turn on **Let desktop apps access your microphone**. Then check that **Microphone** in the tray menu is the one you're speaking into.
+- **Which engine is it using?** The `Speech model ready` line in the log says Parakeet or Whisper, and whether voice detection is on. Voice detection needs `silero_vad_v4.onnx` in `models`, which `get-model.ps1` downloads.
+- **Is Whisper using the GPU?** Parakeet always runs on the CPU. For Whisper, look for `whisper:` lines in the log. A `ggml_vulkan: 0 = <your card>` line and `using Vulkan0 backend` mean yes. `no GPU found` means it's on the CPU, so check that you built with `--features vulkan` and your graphics driver is current.
+- **Only integrated graphics found**: `uma: 1` in the `ggml_vulkan` line means the GPU shares system memory, which is much slower than a separate graphics card. On a laptop with both, check that the separate card is enabled (some laptops turn it off in a power-saving or "integrated only" graphics mode). When both are visible, Presswrite uses the separate one. With integrated graphics only, compare it against the CPU (below) and keep the faster one with `use_gpu`.
+- **Slow on the first dictation after starting**: the model loads and warms up for a few seconds at start. The log says when it's ready.
+- **The model didn't load**: the message says why. After fixing it, choose **Reload Settings**.
+- **Presswrite stopped**: a crash goes into the log, with where it happened. Start it again from `presswrite.exe`.
+
+## Test recognition without the app
+
+`presswrite-transcribe` runs the same pipeline on a WAV file and reports timings. Use it to compare models, beam sizes, or GPU against CPU:
+
+```powershell
+.\app\presswrite-transcribe.exe sample.wav                # Parakeet, the default
+.\app\presswrite-transcribe.exe sample.wav --no-vad       # without voice detection
+.\app\presswrite-transcribe.exe sample.wav --model app\models\ggml-large-v3-turbo-q8_0.bin
+.\app\presswrite-transcribe.exe sample.wav --model app\models\ggml-large-v3-turbo-q8_0.bin --cpu --beam 1
+.\app\presswrite-transcribe.exe sample.wav --model app\models\ggml-large-v3-turbo-q8_0.bin --full-window
+.\app\presswrite-transcribe.exe sample.wav --realtime     # feeds audio at speaking pace, like the app
+```
+
+It prints the text, then a line like `11.0 s of audio · 1/1 sections ready on release · 0.42 s from release to text`.
+
+Whisper always encodes a 30-second window, so a 3-second phrase would cost as much as 30 seconds of audio (Parakeet doesn't have this problem). Like the Mac app, Presswrite encodes only the phrase plus 4 seconds of padding, which is about four times faster for short dictations. A shortened window occasionally makes Whisper say a sentence twice. When that happens, Presswrite decodes that phrase again with the full window.
+
+## Code map
+
+| File | What it does | Mac counterpart |
+| --- | --- | --- |
+| `src/engine.rs` | Speech thread: loads the model once, resamples, splits at pauses, trims silence with Silero, decodes with Parakeet or Whisper | `Transcription.swift` |
+| `src/segmenter.rs` | Finds pauses to cut sections; the loudness check used without Silero | `PauseSegmenter.swift` |
+| `src/gesture.rs` | Hold, tap, double-tap | `DictationGesture.swift` |
+| `src/vocabulary.rs` | `heard -> correct` fixes, and spelling hints for Whisper | `WorkVocabulary.swift` |
+| `src/cleanup.rs` | Removes fillers, fixes repeats and corrections | `Cleanup.swift` |
+| `src/resample.rs` | Microphone rate to 16 kHz | AVAudioConverter |
+| `src/config.rs`, `src/shortcut.rs` | Settings file and shortcut parsing | Settings window |
+| `src/win/hook.rs` | Global shortcut through a low-level keyboard hook | `HotKey.swift` |
+| `src/win/audio.rs` | Microphone through WASAPI (`cpal`) | `MicrophoneCapture.swift` |
+| `src/win/insert.rs` | Clipboard and Ctrl+V into the focused app | `Insertion.swift` |
+| `src/win/overlay.rs`, `src/win/tray.rs` | The floating status pill and tray icon | `Indicator.swift` |
+| `src/win/app.rs` | Ties it together on the UI thread | `App.swift` |
+
+Everything outside `src/win` is plain Rust with tests. On any OS, `cargo test --lib` runs them and `cargo run --release --bin presswrite-transcribe -- file.wav` transcribes.
+
+`scripts\e2e-test.ps1` tests the whole app on a Windows desktop. It presses the shortcut with simulated keys, plays a WAV file instead of the microphone (the `PRESSWRITE_TEST_AUDIO` setting), and checks the words land in a text box. It covers hold-to-talk, clipboard restore, a quick tap, Escape, double-tap, and the side mouse button with an image on the clipboard. It uses its own settings folder, so quit Presswrite before running it, and keep your hands off the keyboard and mouse:
+
+```powershell
+.\scripts\e2e-test.ps1 -Wav sample.wav -Expect 'a phrase you said'
+```
+
+The GitHub Actions workflow in `.github/workflows/windows.yml` runs the build, the tests, and this script on a Windows machine whenever something under `windows/` changes. It has no GPU, so speech runs on the CPU there.
+
+## Not ported yet
+
+- Natural Cleanup, the optional local LLM rewrite.
+
+## Credits
+
+- [Parakeet TDT 0.6B v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) by NVIDIA, licensed [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/), in the ONNX conversion by [istupakov](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx).
+- [Silero VAD](https://github.com/snakers4/silero-vad) v4, MIT license.
+- [transcribe-rs](https://github.com/cjpais/transcribe-rs) from the [Handy](https://github.com/cjpais/Handy) dictation app, MIT license, which runs both through [ONNX Runtime](https://onnxruntime.ai).
+- [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and OpenAI's Whisper models, MIT license.

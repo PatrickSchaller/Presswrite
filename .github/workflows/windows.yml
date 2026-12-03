@@ -1,0 +1,176 @@
+# Builds the Windows app on a real Windows machine and runs it end to end:
+# simulated key presses, a WAV file in place of the microphone, and a check
+# that the words reach a text box. The end-to-end test uses Parakeet, the
+# default model. Whisper gets command-line checks. The runner has no GPU, so
+# speech runs on the CPU here.
+name: Windows
+
+on:
+  push:
+    # Listing tags below would otherwise stop branch pushes from running this.
+    branches:
+      - '**'
+    paths:
+      - 'windows/**'
+      - '.github/workflows/windows.yml'
+    # A tag like windows-v0.1.0 also publishes a GitHub release with the
+    # installer. It must match the version in windows/Cargo.toml.
+    tags:
+      - 'windows-v*'
+  workflow_dispatch:
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    permissions:
+      contents: write # to publish releases
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows
+    env:
+      VULKAN_VERSION: 1.4.363.1
+      CARGO_TERM_COLOR: never
+      # Short on purpose: the Vulkan shader build nests folders deeply.
+      CARGO_TARGET_DIR: C:\pw-build
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore build cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            C:\pw-build
+          key: windows-${{ env.VULKAN_VERSION }}-${{ hashFiles('windows/Cargo.lock', 'windows/.cargo/config.toml') }}-${{ github.sha }}
+          restore-keys: windows-${{ env.VULKAN_VERSION }}-${{ hashFiles('windows/Cargo.lock', 'windows/.cargo/config.toml') }}-
+
+      - name: Install the Vulkan SDK
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'vulkan-sdk.exe'
+          curl.exe --fail --location --silent --show-error --output $installer "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe"
+          Start-Process $installer -Wait -NoNewWindow -ArgumentList '--root', "C:\VulkanSDK\$env:VULKAN_VERSION", '--accept-licenses', '--default-answer', '--confirm-command', 'install'
+          "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION" >> $env:GITHUB_ENV
+          "C:\VulkanSDK\$env:VULKAN_VERSION\Bin" >> $env:GITHUB_PATH
+
+      - name: Install the Rust version in rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Build with scripts\build.ps1
+        run: .\scripts\build.ps1
+
+      - name: Unit tests
+        run: cargo test --release --features vulkan --lib
+
+      # A ready-to-run app for the run's Summary page, without the speech model.
+      - name: Upload the app
+        uses: actions/upload-artifact@v4
+        with:
+          name: presswrite-windows
+          path: |
+            windows/app/*.exe
+            windows/app/*.dll
+            windows/app/*.pdb
+            windows/scripts/get-model.ps1
+            windows/README.md
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Download test audio and a small Whisper model
+        run: |
+          .\scripts\get-model.ps1 base.en-q5_1
+          curl.exe --fail --location --silent --show-error --output "$env:RUNNER_TEMP\jfk.wav" https://raw.githubusercontent.com/ggml-org/whisper.cpp/v1.8.3/samples/jfk.wav
+
+      - name: Transcribe with Parakeet, the default model
+        run: |
+          $text = .\app\presswrite-transcribe.exe "$env:RUNNER_TEMP\jfk.wav"
+          if ($LASTEXITCODE -ne 0) { throw "presswrite-transcribe failed with exit code $LASTEXITCODE" }
+          Write-Host $text
+          if ($text -notmatch 'fellow Americans') { throw 'Unexpected transcript' }
+
+      - name: Transcribe with Whisper on the CPU
+        run: |
+          $text = .\app\presswrite-transcribe.exe "$env:RUNNER_TEMP\jfk.wav" --model app\models\ggml-base.en-q5_1.bin --cpu
+          if ($LASTEXITCODE -ne 0) { throw "presswrite-transcribe failed with exit code $LASTEXITCODE" }
+          Write-Host $text
+          if ($text -notmatch 'fellow Americans') { throw 'Unexpected transcript' }
+
+      - name: Ask Whisper for the GPU on a machine without one
+        continue-on-error: true
+        run: |
+          $text = .\app\presswrite-transcribe.exe "$env:RUNNER_TEMP\jfk.wav" --model app\models\ggml-base.en-q5_1.bin
+          if ($LASTEXITCODE -ne 0) { throw "presswrite-transcribe failed with exit code $LASTEXITCODE" }
+          Write-Host $text
+          if ($text -notmatch 'fellow Americans') { throw 'Unexpected transcript' }
+
+      - name: End-to-end test of the app
+        run: .\scripts\e2e-test.ps1 -Wav "$env:RUNNER_TEMP\jfk.wav" -Expect 'fellow Americans'
+
+      - name: Build the installer
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          "VERSION=$version" >> $env:GITHUB_ENV
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc /Qp "/DVersion=$version" installer\presswrite.iss
+          if ($LASTEXITCODE -ne 0) { throw "The installer didn't build (ISCC exit code $LASTEXITCODE)" }
+
+      - name: Install silently, transcribe from the install, uninstall
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'presswrite-install'
+          $setup = "installer\Output\PresswriteSetup-$env:VERSION.exe"
+          Start-Process $setup -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$dir", "/LOG=$env:RUNNER_TEMP\setup.log"
+          if (-not (Test-Path "$dir\models\parakeet-tdt-0.6b-v2-int8\encoder-model.int8.onnx")) {
+            Get-Content "$env:RUNNER_TEMP\setup.log" | Select-Object -Last 40
+            throw 'The installer did not put the model in place'
+          }
+          $text = & "$dir\presswrite-transcribe.exe" "$env:RUNNER_TEMP\jfk.wav"
+          if ($LASTEXITCODE -ne 0) { throw "presswrite-transcribe failed with exit code $LASTEXITCODE" }
+          Write-Host $text
+          if ($text -notmatch 'fellow Americans') { throw 'Unexpected transcript' }
+          Start-Process "$dir\unins000.exe" -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES'
+          if (Test-Path "$dir\presswrite.exe") { throw 'The uninstaller left presswrite.exe behind' }
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: presswrite-installer
+          path: windows/installer/Output/*.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish a GitHub release
+        if: startsWith(github.ref, 'refs/tags/windows-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:GITHUB_REF_NAME -ne "windows-v$env:VERSION") {
+            throw "The tag $env:GITHUB_REF_NAME doesn't match version $env:VERSION in windows/Cargo.toml"
+          }
+          $notes = "Download **PresswriteSetup-$env:VERSION.exe** and run it. It installs for your account only, so it doesn't need administrator rights, and downloads the speech model (about 660 MB) the first time. If SmartScreen warns about an unrecognized app, choose **More info**, then **Run anyway**: the installer isn't code-signed."
+          $setup = "installer\Output\PresswriteSetup-$env:VERSION.exe"
+          # A release made on the GitHub website first just gets the installer attached.
+          gh release view $env:GITHUB_REF_NAME *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:GITHUB_REF_NAME $setup --clobber
+          } else {
+            gh release create $env:GITHUB_REF_NAME $setup --title "Presswrite for Windows $env:VERSION" --notes $notes --prerelease
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Publishing the release failed' }
+
+      - name: Save build cache
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            C:\pw-build
+          key: ${{ steps.cache.outputs.cache-primary-key }}

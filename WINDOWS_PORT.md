@@ -1,5 +1,7 @@
 # Porting Presswrite to Windows
 
+> The Windows app now exists as a Rust port in [`windows/`](windows/README.md). The plan below is the original .NET outline, kept for reference. Where they differ, follow `windows/README.md`.
+
 Start with a Windows 11 tray app that records a phrase and returns an offline transcript. Then add hold and double-tap gestures, automatic insertion, and the waveform. Keep the macOS app in `Sources/` and put the Windows host in `windows/`. Use the Swift files and their tests as the behavior reference for the port.
 
 ## 1. Prove the speech model works on your PC
