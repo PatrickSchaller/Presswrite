@@ -69,6 +69,8 @@ impl Default for Config {
 
 impl Config {
     pub fn parse(text: &str) -> Result<Self, String> {
+        // Some editors start UTF-8 files with a byte order mark.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         toml::from_str(text).map_err(|e| e.to_string())
     }
 
@@ -116,6 +118,12 @@ mod tests {
         assert_eq!(partial.beam_size, 1);
         assert_eq!(partial.shortcut, "Ctrl+Shift+Space");
         assert!(Config::parse("shortcutt = \"F13\"").is_err());
+    }
+
+    #[test]
+    fn accepts_byte_order_mark() {
+        let config = Config::parse("\u{feff}beam_size = 1\n").unwrap();
+        assert_eq!(config.beam_size, 1);
     }
 
     #[test]

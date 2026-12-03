@@ -5,14 +5,34 @@
 use super::{AppEvent, post};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, SizedSample, Stream, StreamConfig};
-use presswrite::engine::Engine;
+use presswrite::engine::{self, Engine};
 use presswrite::vocabulary::Vocabulary;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// Recording stops when this is dropped.
 pub struct Microphone {
-    _stream: Stream,
+    _source: Source,
+    /// The device and its format, for the log.
+    pub description: String,
+}
+
+enum Source {
+    Device { _stream: Stream },
+    File(Arc<AtomicBool>),
+}
+
+impl Drop for Source {
+    fn drop(&mut self) {
+        if let Source::File(stop) = self {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// For automated tests: a WAV file that stands in for the microphone.
+pub fn test_audio() -> Option<std::path::PathBuf> {
+    std::env::var_os("PRESSWRITE_TEST_AUDIO").map(Into::into)
 }
 
 /// The most recent buffer's RMS level, stored as `f32` bits for the overlay.
@@ -25,6 +45,9 @@ pub fn start(
     cancel: Arc<AtomicBool>,
     level: Level,
 ) -> Result<Microphone, String> {
+    if let Some(path) = test_audio() {
+        return play_file(&path, id, engine, vocabulary, cancel, level);
+    }
     let host = cpal::default_host();
     let device = host
         .default_input_device()
@@ -34,6 +57,10 @@ pub fn start(
         .map_err(|e| format!("The microphone isn’t available: {e}"))?;
     let format = supported.sample_format();
     let config: StreamConfig = supported.into();
+    let description = format!(
+        "{device} · {} Hz · {} ch · {format:?}",
+        config.sample_rate, config.channels
+    );
     engine.begin(id, config.sample_rate, vocabulary, cancel);
 
     let stream = match format {
@@ -52,7 +79,68 @@ pub fn start(
     stream
         .play()
         .map_err(|e| format!("Couldn’t start the microphone: {e}"))?;
-    Ok(Microphone { _stream: stream })
+    Ok(Microphone {
+        _source: Source::Device { _stream: stream },
+        description,
+    })
+}
+
+/// Feeds a WAV file at speaking pace, then silence, until stopped.
+fn play_file(
+    path: &std::path::Path,
+    id: u64,
+    engine: &Engine,
+    vocabulary: Arc<Vocabulary>,
+    cancel: Arc<AtomicBool>,
+    level: Level,
+) -> Result<Microphone, String> {
+    let mut reader = hound::WavReader::open(path).map_err(|e| format!("Test audio: {e}"))?;
+    let spec = reader.spec();
+    let samples: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => reader.samples::<f32>().filter_map(Result::ok).collect(),
+        hound::SampleFormat::Int => {
+            let scale = (1_i64 << (spec.bits_per_sample - 1)) as f32;
+            reader
+                .samples::<i32>()
+                .filter_map(Result::ok)
+                .map(|s| s as f32 / scale)
+                .collect()
+        }
+    };
+    let channels = spec.channels.max(1) as usize;
+    let mono: Vec<f32> = samples
+        .chunks(channels)
+        .map(|frame| frame.iter().sum::<f32>() / channels as f32)
+        .collect();
+    let rate = spec.sample_rate;
+    engine.begin(id, rate, vocabulary, cancel);
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let (engine, running) = (engine.clone(), stop.clone());
+    std::thread::spawn(move || {
+        let chunk = (rate / 100) as usize; // 10 ms
+        let started = std::time::Instant::now();
+        let mut sent = 0usize;
+        while !running.load(Ordering::Relaxed) && sent < rate as usize * engine::MAX_SECONDS {
+            let piece = if sent < mono.len() {
+                mono[sent..(sent + chunk).min(mono.len())].to_vec()
+            } else {
+                vec![0.0; chunk]
+            };
+            sent += piece.len();
+            let rms = (piece.iter().map(|s| s * s).sum::<f32>() / piece.len() as f32).sqrt();
+            level.store(rms.to_bits(), Ordering::Relaxed);
+            engine.audio(id, piece);
+            let due = std::time::Duration::from_secs_f64(sent as f64 / rate as f64);
+            if let Some(wait) = due.checked_sub(started.elapsed()) {
+                std::thread::sleep(wait);
+            }
+        }
+    });
+    Ok(Microphone {
+        _source: Source::File(stop),
+        description: format!("test audio {} · {rate} Hz", path.display()),
+    })
 }
 
 fn build<T: SizedSample + Send + 'static>(

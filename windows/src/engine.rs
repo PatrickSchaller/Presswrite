@@ -10,16 +10,63 @@ use crate::cleanup;
 use crate::resample::Resampler;
 use crate::segmenter::{self, PauseSegmenter, SAMPLE_RATE};
 use crate::vocabulary::Vocabulary;
+use std::ffi::{CStr, c_char, c_void};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
 };
 
 pub const MAX_SECONDS: usize = 180;
+
+/// Sends whisper.cpp's own messages to `sink` instead of stderr, one line at
+/// a time. Keeps warnings, errors, and the lines that say which GPU is used.
+pub fn route_native_logs(sink: fn(&str)) {
+    if SINK.set(sink).is_ok() {
+        unsafe {
+            whisper_rs::whisper_rs_sys::whisper_log_set(Some(native_log), std::ptr::null_mut());
+            whisper_rs::whisper_rs_sys::ggml_log_set(Some(native_log), std::ptr::null_mut());
+        }
+    }
+}
+
+static SINK: OnceLock<fn(&str)> = OnceLock::new();
+static PENDING: Mutex<(String, i64)> = Mutex::new((String::new(), 0));
+
+unsafe extern "C" fn native_log(
+    level: whisper_rs::whisper_rs_sys::ggml_log_level,
+    text: *const c_char,
+    _: *mut c_void,
+) {
+    const INFO: i64 = 2;
+    const WARN: i64 = 3;
+    const CONTINUE: i64 = 5;
+    let (Some(sink), false) = (SINK.get(), text.is_null()) else {
+        return;
+    };
+    let text = unsafe { CStr::from_ptr(text) }.to_string_lossy();
+    let Ok(mut pending) = PENDING.lock() else {
+        return;
+    };
+    if level as i64 != CONTINUE {
+        pending.1 = level as i64;
+    }
+    pending.0.push_str(&text);
+    while let Some(end) = pending.0.find('\n') {
+        let line: String = pending.0.drain(..=end).collect();
+        let line = line.trim_end();
+        let lower = line.to_ascii_lowercase();
+        let about_gpu = ["vulkan", "cuda", "gpu", "backend", "device"]
+            .iter()
+            .any(|word| lower.contains(word));
+        if !line.is_empty() && (pending.1 >= WARN || (pending.1 == INFO && about_gpu)) {
+            sink(line);
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {

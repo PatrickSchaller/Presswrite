@@ -59,6 +59,8 @@ fn run() -> Result<(), String> {
     let model = model.unwrap_or_else(|| resolve_model(DEFAULT_MODEL, &app_folder));
 
     let (samples, rate) = read_wav(&wav)?;
+    // Only whisper.cpp's warnings and its GPU lines, instead of every detail.
+    presswrite::engine::route_native_logs(|line| eprintln!("whisper: {line}"));
     let (events, received) = channel();
     let engine = Engine::start(move |event| {
         let _ = events.send(event);

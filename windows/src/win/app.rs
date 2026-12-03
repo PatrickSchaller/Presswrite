@@ -5,7 +5,7 @@ use super::audio::{self, Level, Microphone};
 use super::insert::{self, Target};
 use super::overlay::Overlay;
 use super::tray::{self, Item, Look, Tray};
-use super::util::{app_folder, config_path, inform, open, warn, wide};
+use super::util::{app_folder, config_path, inform, log, log_path, open, warn, wide};
 use super::{AppEvent, EVENTS, MAIN_WINDOW, WM_APP_EVENT, hook};
 use presswrite::config::Config;
 use presswrite::engine::{self, Engine, MAX_SECONDS, Settings, Transcript};
@@ -40,6 +40,7 @@ const OPEN_SETTINGS: usize = 2;
 const RELOAD_SETTINGS: usize = 3;
 const OPEN_MODELS: usize = 4;
 const QUIT: usize = 5;
+const OPEN_LOG: usize = 6;
 
 #[derive(PartialEq, Eq)]
 enum Phase {
@@ -99,6 +100,13 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 }
 
 pub fn run() {
+    // With no console, a crash would otherwise vanish without a trace.
+    std::panic::set_hook(Box::new(|info| {
+        warn(&format!(
+            "Presswrite hit a bug and may need to be restarted.\n\n{info}\n\nDetails are in {}",
+            log_path().display()
+        ));
+    }));
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let _single = unsafe {
         CreateMutexW(
@@ -112,6 +120,12 @@ pub fn run() {
         return;
     }
 
+    log(&format!(
+        "Presswrite {} started from {}",
+        env!("CARGO_PKG_VERSION"),
+        app_folder().display()
+    ));
+    presswrite::engine::route_native_logs(|line| log(&format!("whisper: {line}")));
     let (sender, events) = channel();
     let _ = EVENTS.set(sender);
     let mut problems = Vec::new();
@@ -130,6 +144,13 @@ pub fn run() {
         return;
     }
     hook::set_shortcut(shortcut.clone());
+    if let Some(path) = audio::test_audio() {
+        log(&format!(
+            "Test mode: audio comes from {} and simulated keys work",
+            path.display()
+        ));
+        hook::accept_injected_keys();
+    }
 
     let window = unsafe {
         let instance = GetModuleHandleW(std::ptr::null());
@@ -197,6 +218,7 @@ pub fn run() {
             app.end_take(true);
         }
     });
+    log("Presswrite quit");
 }
 
 unsafe extern "system" fn procedure(
@@ -287,12 +309,14 @@ impl App {
             AppEvent::CancelPressed => {
                 self.gesture.reset();
                 if self.take.is_some() {
+                    log("Cancelled with Escape");
                     self.end_take(true);
                     self.overlay.flash("Cancelled", 1500);
                 }
             }
             AppEvent::MaskMenuKey => insert::send_menu_mask(),
-            AppEvent::Engine(engine::Event::Loaded { .. }) => {
+            AppEvent::Engine(engine::Event::Loaded { seconds }) => {
+                log(&format!("Speech model ready in {seconds:.1} s"));
                 self.model = Model::Ready;
                 self.refresh_tray();
                 if !self.announced {
@@ -306,6 +330,7 @@ impl App {
                 }
             }
             AppEvent::Engine(engine::Event::LoadFailed(error)) => {
+                log(&format!("Speech model failed to load: {error}"));
                 self.model = Model::Failed(error.clone());
                 self.refresh_tray();
                 return Some(model_help(&error, &self.config));
@@ -319,6 +344,7 @@ impl App {
                     .as_ref()
                     .is_some_and(|t| t.id == id && t.phase == Phase::Listening)
                 {
+                    log("The microphone stopped");
                     self.gesture.reset();
                     self.end_take(true);
                     self.overlay
@@ -331,6 +357,7 @@ impl App {
                         .released
                         .map(|at| at.elapsed().as_secs_f64())
                         .unwrap_or_default();
+                    log(&format!("{message} · {elapsed:.2} s after release"));
                     self.last_result =
                         Some(format!("{message} · {elapsed:.1} s after you stopped"));
                     self.end_take(false);
@@ -353,6 +380,7 @@ impl App {
             }
             Action::Discard => {
                 // A lone quick tap. Throw the audio away.
+                log("Quick tap · discarded");
                 self.end_take(true);
                 self.overlay.hide();
             }
@@ -391,6 +419,11 @@ impl App {
             self.level.clone(),
         ) {
             Ok(microphone) => {
+                log(&format!(
+                    "Listening for {} · {}",
+                    target.map_or("no window".into(), |t| t.app_name()),
+                    microphone.description
+                ));
                 self.take = Some(Take {
                     id,
                     microphone: Some(microphone),
@@ -410,6 +443,7 @@ impl App {
                 self.tray.set(Look::Listening, "Presswrite · listening");
             }
             Err(error) => {
+                log(&format!("Couldn’t start listening: {error}"));
                 cancel.store(true, Ordering::Relaxed);
                 self.overlay.flash(&error, 4000);
             }
@@ -439,6 +473,17 @@ impl App {
         else {
             return;
         };
+        match &result {
+            Ok(t) => log(&format!(
+                "Transcribed {:.1} s of audio · {}/{} sections ready on release · {:.2} s from release to text · {} characters",
+                t.audio_seconds,
+                t.ready_on_release,
+                t.sections,
+                t.release_to_text.as_secs_f64(),
+                t.text.chars().count()
+            )),
+            Err(error) => log(&format!("Transcription failed: {error}")),
+        }
         match result {
             Ok(transcript) if transcript.text.is_empty() => {
                 self.end_take(false);
@@ -481,6 +526,13 @@ impl App {
         if self.loaded.as_ref() == Some(&settings) {
             return;
         }
+        log(&format!(
+            "Loading {} · GPU {} · beam {} · shortcut {}",
+            settings.model.display(),
+            if settings.use_gpu { "on" } else { "off" },
+            settings.beam_size,
+            self.shortcut.label
+        ));
         self.model = Model::Loading;
         self.loaded = Some(settings.clone());
         self.engine.load(settings);
@@ -523,6 +575,7 @@ impl App {
                 self.take.is_none(),
             ),
             Item::Command(OPEN_MODELS, "Open Models Folder".into(), true),
+            Item::Command(OPEN_LOG, "Open Log".into(), true),
             Item::Separator,
             Item::Command(QUIT, "Quit Presswrite".into(), true),
         ]);
@@ -551,6 +604,7 @@ impl App {
                 let _ = std::fs::create_dir_all(&folder);
                 open(None, &folder);
             }
+            OPEN_LOG => open(Some("notepad.exe"), &log_path()),
             QUIT => {
                 self.end_take(true);
                 unsafe { PostQuitMessage(0) };

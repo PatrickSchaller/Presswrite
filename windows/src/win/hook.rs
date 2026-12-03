@@ -26,6 +26,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 static SHORTCUT: Mutex<Option<Shortcut>> = Mutex::new(None);
 static HELD: AtomicBool = AtomicBool::new(false);
 static CANCEL_ARMED: AtomicBool = AtomicBool::new(false);
+static ACCEPT_INJECTED: AtomicBool = AtomicBool::new(false);
 
 pub fn set_shortcut(shortcut: Shortcut) {
     *SHORTCUT.lock().unwrap() = Some(shortcut);
@@ -35,6 +36,11 @@ pub fn set_shortcut(shortcut: Shortcut) {
 /// While true, Escape cancels the dictation instead of reaching the app.
 pub fn arm_cancel(armed: bool) {
     CANCEL_ARMED.store(armed, Ordering::Release);
+}
+
+/// For automated tests, which can only press the shortcut with SendInput.
+pub fn accept_injected_keys() {
+    ACCEPT_INJECTED.store(true, Ordering::Release);
 }
 
 pub fn start() -> Result<(), String> {
@@ -69,7 +75,7 @@ unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) ->
     if code == HC_ACTION as i32 {
         // SAFETY: for WH_KEYBOARD_LL, lparam points to a KBDLLHOOKSTRUCT.
         let info = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
-        if info.flags & LLKHF_INJECTED == 0 {
+        if info.flags & LLKHF_INJECTED == 0 || ACCEPT_INJECTED.load(Ordering::Acquire) {
             let message = wparam as u32;
             let down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
             let up = message == WM_KEYUP || message == WM_SYSKEYUP;
