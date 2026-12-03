@@ -60,6 +60,18 @@ jobs:
       - name: Unit tests
         run: cargo test --release --features vulkan --lib
 
+      # A ready-to-run app for the run's Summary page, without the 874 MB model.
+      - name: Upload the app
+        uses: actions/upload-artifact@v4
+        with:
+          name: presswrite-windows
+          path: |
+            windows/app/*.exe
+            windows/scripts/get-model.ps1
+            windows/README.md
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Download test audio and a small model
         run: |
           .\scripts\get-model.ps1 base.en-q5_1

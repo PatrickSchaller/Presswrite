@@ -5,7 +5,7 @@ use super::util::log_path;
 use std::ffi::c_void;
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     AddVectoredExceptionHandler, EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS,
 };
@@ -23,7 +23,9 @@ pub fn install() {
 }
 
 unsafe extern "system" fn on_exception(info: *mut EXCEPTION_POINTERS) -> i32 {
-    static REPORTED: AtomicBool = AtomicBool::new(false);
+    // System code sometimes catches its own faults, so one of these isn't
+    // always fatal. A few reports are enough to find the one that was.
+    static REPORTS: AtomicU32 = AtomicU32::new(0);
     let record = unsafe { &*(*info).ExceptionRecord };
     let code = record.ExceptionCode as u32;
     // Only faults. C++ exceptions and debugger notices happen in normal use.
@@ -35,12 +37,13 @@ unsafe extern "system" fn on_exception(info: *mut EXCEPTION_POINTERS) -> i32 {
             | 0xC000_0094 // integer divide by zero
             | 0xC000_0096 // privileged instruction
             | 0xC000_0374 // heap corruption
+            | 0xC000_041D // a fault inside a window procedure or hook
     );
-    if !fault || REPORTED.swap(true, Ordering::AcqRel) {
+    if !fault || REPORTS.fetch_add(1, Ordering::AcqRel) >= 3 {
         return EXCEPTION_CONTINUE_SEARCH;
     }
     let mut text = format!(
-        "Crash: exception {code:#010x} at {} on thread {}",
+        "Native exception {code:#010x} at {} on thread {}",
         module_offset(record.ExceptionAddress),
         unsafe { GetCurrentThreadId() }
     );

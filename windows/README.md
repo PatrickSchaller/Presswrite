@@ -4,6 +4,20 @@ Hold a shortcut, talk, and let go. Presswrite types what you said wherever your 
 
 This is a Rust port of the macOS app in `../Sources`. Gestures, pause-aware sections, vocabulary hints and fixes, and light cleanup all behave like they do on the Mac.
 
+## Download a build
+
+GitHub Actions builds and tests the app whenever something under `windows/` changes, so you can skip installing the build tools:
+
+1. In the repository's **Actions** tab, open the latest green **Windows** run and download **presswrite-windows** from the bottom of its Summary page. Each download is kept for 30 days.
+2. Right-click the zip, choose **Properties**, tick **Unblock**, then extract it anywhere. Unblocking first stops Windows from blocking the scripts and exes inside.
+3. In the extracted folder, download the speech model into `app\models`:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\scripts\get-model.ps1
+   ```
+4. Start `app\presswrite.exe`. If SmartScreen says it protected your PC, choose **More info**, then **Run anyway**. The app isn't code-signed.
+
+It needs the Microsoft Visual C++ runtime, which most PCs already have. If Windows says `VCRUNTIME140.dll` or `MSVCP140.dll` is missing, run `winget install Microsoft.VCRedist.2015+.x64`.
+
 ## Build
 
 Install these once, then open a **new** terminal so it sees the updated `PATH` and `VULKAN_SDK`:
@@ -65,7 +79,7 @@ The tray icon is cyan when ready, red while listening, amber while transcribing 
 
 To start Presswrite when you sign in, press Win+R, type `shell:startup`, and put a shortcut to `presswrite.exe` in that folder.
 
-The `app` folder holds everything Presswrite needs, so you can move it anywhere. To update, quit Presswrite and run `.\scripts\build.ps1` again.
+The `app` folder holds everything Presswrite needs, so you can move it anywhere. To update, quit Presswrite, then run `.\scripts\build.ps1` again or replace the exes with a newer download.
 
 ## Settings
 
@@ -102,7 +116,7 @@ Open the log from the tray menu first. It records each step with timings, which 
 - **Is it using the GPU?** Look for `whisper:` lines in the log. A `ggml_vulkan: 0 = <your card>` line and `using Vulkan0 backend` mean yes. `no GPU found` means it's on the CPU, so check that you built with `--features vulkan` and your graphics driver is current.
 - **Slow on the first dictation after starting**: the model loads and warms up for a few seconds at start. The log says when it's ready.
 - **The model didn't load**: the message says why. After fixing it, choose **Reload Settings**.
-- **Presswrite stopped**: a crash shows a message and goes into the log. Start it again from `presswrite.exe`.
+- **Presswrite stopped**: a crash goes into the log, with where it happened. Start it again from `presswrite.exe`.
 
 ## Test recognition without the app
 
