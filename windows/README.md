@@ -38,7 +38,9 @@ Then, from this `windows` folder:
 .\scripts\build.ps1
 ```
 
-The script checks for the tools above and lists anything missing. It then builds with `cargo build --release --features vulkan`. The finished app goes in the `app` folder: `presswrite.exe`, `presswrite-transcribe.exe`, and `models\` with the speech and voice detection models (SHA-256 checked). The first build compiles whisper.cpp and its shaders and downloads ONNX Runtime, which is linked into the exe, so it takes a few minutes. Later builds take seconds.
+The script checks for the tools above and lists anything missing. It then builds with `cargo build --release --features vulkan`. The finished app goes in the `app` folder: `presswrite.exe`, `presswrite-transcribe.exe`, `DirectML.dll` (which ONNX Runtime needs beside them), and `models\` with the speech and voice detection models (SHA-256 checked). The first build compiles whisper.cpp and its shaders and downloads ONNX Runtime, which is linked into the exe, so it takes a few minutes. Later builds take seconds.
+
+`rust-toolchain.toml` pins Rust 1.97, which `rustup` installs on its own. A build dependency of ONNX Runtime fails on newer Rust versions.
 
 The build happens in `C:\pw-build`. whisper.cpp's GPU shader build nests folders so deeply that a build folder inside the repository goes past Windows' 260-character path limit.
 
@@ -51,7 +53,7 @@ To build by hand, keep the build folder short, then copy the exes next to `model
 ```powershell
 $env:CARGO_TARGET_DIR = 'C:\pw-build'
 cargo build --release --features vulkan
-Copy-Item C:\pw-build\release\presswrite*.exe app\
+Copy-Item C:\pw-build\release\presswrite*.exe, C:\pw-build\release\*.dll app\
 ```
 
 Other builds:

@@ -56,6 +56,9 @@ Write-Host "Building in $env:CARGO_TARGET_DIR"
 $features = if ($Cpu) { @() } else { @('--features', 'vulkan') }
 Push-Location $root
 try {
+    # Installs the Rust version in rust-toolchain.toml if it's missing.
+    rustup toolchain install
+    if ($LASTEXITCODE -ne 0) { throw 'rustup toolchain install failed. The error is above.' }
     # The first build compiles whisper.cpp (and its GPU shaders) and takes a few minutes.
     cargo build --release @features
     if ($LASTEXITCODE -ne 0) { throw 'cargo build failed. The error is above.' }
@@ -70,6 +73,14 @@ foreach ($exe in 'presswrite.exe', 'presswrite-transcribe.exe') {
         Copy-Item -Force (Join-Path $env:CARGO_TARGET_DIR "release\$exe") $app
     } catch {
         throw "Couldn't replace $exe in $app. Quit Presswrite from its tray menu, then run this again."
+    }
+}
+# ONNX Runtime, which runs Parakeet, is linked into the exes but needs DirectML.dll beside them.
+foreach ($dll in Get-ChildItem (Join-Path $env:CARGO_TARGET_DIR 'release\*.dll')) {
+    try {
+        Copy-Item -Force $dll.FullName $app
+    } catch {
+        throw "Couldn't replace $($dll.Name) in $app. Quit Presswrite from its tray menu, then run this again."
     }
 }
 # Symbols, so a crash in the log names the functions involved.

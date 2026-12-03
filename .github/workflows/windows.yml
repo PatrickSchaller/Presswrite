@@ -50,9 +50,9 @@ jobs:
           "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION" >> $env:GITHUB_ENV
           "C:\VulkanSDK\$env:VULKAN_VERSION\Bin" >> $env:GITHUB_PATH
 
-      - name: Update Rust
+      - name: Install the Rust version in rust-toolchain.toml
         run: |
-          rustup update stable --no-self-update
+          rustup toolchain install
           rustc --version
 
       - name: Build with scripts\build.ps1
@@ -68,6 +68,7 @@ jobs:
           name: presswrite-windows
           path: |
             windows/app/*.exe
+            windows/app/*.dll
             windows/app/*.pdb
             windows/scripts/get-model.ps1
             windows/README.md
