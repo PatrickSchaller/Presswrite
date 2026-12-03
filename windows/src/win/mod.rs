@@ -31,8 +31,9 @@ pub enum AppEvent {
     ShortcutPressed(f64),
     ShortcutReleased(f64),
     CancelPressed,
-    /// Alt or Win was part of a swallowed shortcut; send a harmless key so
-    /// releasing it doesn't open the menu bar or Start.
+    /// Modifiers were part of a swallowed shortcut. Send a harmless key so
+    /// releasing them alone doesn't open the menu bar or Start, or switch the
+    /// keyboard layout.
     MaskMenuKey,
     Engine(presswrite::engine::Event),
     MicrophoneFailed {

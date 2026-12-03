@@ -99,29 +99,20 @@ fn message(text: &str, icon: u32) {
 
 /// Opens a file or folder. `program` picks the app, for example notepad.exe.
 pub fn open(program: Option<&str>, target: &std::path::Path) {
-    let verb = wide("open");
-    let target = wide(&target.display().to_string());
+    let target = target.display().to_string();
+    // With a program, the target is its argument: quote it for paths with spaces.
+    let (file, parameters) = match program {
+        Some(program) => (wide(program), Some(wide(&format!("\"{target}\"")))),
+        None => (wide(&target), None),
+    };
     unsafe {
-        match program {
-            Some(program) => {
-                let program = wide(program);
-                ShellExecuteW(
-                    std::ptr::null_mut() as HWND,
-                    verb.as_ptr(),
-                    program.as_ptr(),
-                    target.as_ptr(),
-                    std::ptr::null(),
-                    SW_SHOWNORMAL,
-                )
-            }
-            None => ShellExecuteW(
-                std::ptr::null_mut(),
-                verb.as_ptr(),
-                target.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                SW_SHOWNORMAL,
-            ),
-        };
-    }
+        ShellExecuteW(
+            std::ptr::null_mut() as HWND,
+            wide("open").as_ptr(),
+            file.as_ptr(),
+            parameters.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
 }

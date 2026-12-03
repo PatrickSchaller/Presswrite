@@ -26,9 +26,10 @@ use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, MSG, PostMessageW,
-    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, TranslateMessage, WM_APP,
-    WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
+    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW,
+    KillTimer, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SetTimer, TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
+    WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 
 const WM_TRAY: u32 = WM_APP + 2;
@@ -174,7 +175,14 @@ pub fn run() {
             instance,
             std::ptr::null(),
         );
-        TASKBAR_CREATED.with(|id| id.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())));
+        let taskbar_created = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
+        TASKBAR_CREATED.with(|id| id.set(taskbar_created));
+        // If you run Presswrite as administrator, Windows blocks messages from
+        // Explorer unless they're allowed: the tray clicks and the notice
+        // that Explorer restarted.
+        for message in [taskbar_created, WM_TRAY] {
+            ChangeWindowMessageFilterEx(window, message, MSGFLT_ALLOW, std::ptr::null_mut());
+        }
         (window, instance)
     };
     let (window, instance) = window;
@@ -242,6 +250,8 @@ unsafe extern "system" fn procedure(
                 show_menu(window);
             }
         }
+        // Something like `taskkill` without /f closed the window: quit cleanly.
+        WM_DESTROY => unsafe { PostQuitMessage(0) },
         _ if message != 0 && message == TASKBAR_CREATED.with(Cell::get) => {
             with_app(|app| app.tray.restore());
         }
@@ -307,6 +317,14 @@ impl App {
                 }
             }
             AppEvent::CancelPressed => {
+                // Too late once the text is being pasted.
+                if self
+                    .take
+                    .as_ref()
+                    .is_some_and(|t| t.phase == Phase::Inserting)
+                {
+                    return None;
+                }
                 self.gesture.reset();
                 if self.take.is_some() {
                     log("Cancelled with Escape");
@@ -332,6 +350,7 @@ impl App {
             AppEvent::Engine(engine::Event::LoadFailed(error)) => {
                 log(&format!("Speech model failed to load: {error}"));
                 self.model = Model::Failed(error.clone());
+                self.loaded = None; // So Reload Settings tries again.
                 self.refresh_tray();
                 return Some(model_help(&error, &self.config));
             }

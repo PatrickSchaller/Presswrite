@@ -7,8 +7,9 @@
 //! so it never lands somewhere you didn't intend. Ported from the routing in
 //! `Sources/Insertion.swift`.
 
-use super::{AppEvent, post, util::wide};
+use super::{AppEvent, MAIN_WINDOW, post, util::wide};
 use std::ffi::c_void;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HWND};
 use windows_sys::Win32::Security::{
@@ -18,15 +19,17 @@ use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
     IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
-use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows_sys::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
 use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
-    VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC,
+    MapVirtualKeyW, SendInput, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ES_PASSWORD, GUITHREADINFO, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo,
@@ -139,7 +142,7 @@ fn insert(text: &str, target: Option<Target>, restore_clipboard: bool) -> String
     if let Some(previous) = previous {
         // Give the app time to read the clipboard before putting yours back,
         // and leave it alone if anything else has written to it since.
-        std::thread::sleep(Duration::from_millis(450));
+        std::thread::sleep(Duration::from_millis(800));
         if unsafe { GetClipboardSequenceNumber() } == ours {
             write_clipboard_text(&previous);
         }
@@ -175,19 +178,25 @@ fn wait_for_modifiers_released(limit: Duration) -> bool {
     }
 }
 
-fn send_paste() -> bool {
-    let key = |vk: u16, up: bool| INPUT {
+/// A key event with its scan code filled in, which some apps (remote
+/// desktops, virtual machines, terminals) read instead of the key code.
+fn key_input(vk: u16, up: bool) -> INPUT {
+    INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: vk,
-                wScan: 0,
+                wScan: unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16,
                 dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
                 time: 0,
                 dwExtraInfo: 0,
             },
         },
-    };
+    }
+}
+
+fn send_paste() -> bool {
+    let key = key_input;
     // If you're still holding Ctrl, don't release it for you.
     let ctrl_held = key_down(VK_CONTROL);
     let mut inputs = Vec::with_capacity(4);
@@ -212,19 +221,7 @@ fn send_paste() -> bool {
 /// Sends a key with no meaning (0xE8 is unassigned) so a lone Alt or Win
 /// release doesn't activate the menu bar or Start.
 pub fn send_menu_mask() {
-    let key = |up: bool| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: 0xE8,
-                wScan: 0,
-                dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
-                time: 0,
-                dwExtraInfo: 0,
-            },
-        },
-    };
-    let inputs = [key(false), key(true)];
+    let inputs = [key_input(0xE8, false), key_input(0xE8, true)];
     unsafe { SendInput(2, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
 }
 
@@ -275,9 +272,12 @@ fn is_elevated(process: u32) -> bool {
 }
 
 /// The clipboard can be briefly held by another app; retry for a moment.
+/// It's opened for the app's main window: with no window, Windows documents
+/// that writing to it can fail.
 fn open_clipboard() -> bool {
+    let owner = MAIN_WINDOW.load(Ordering::Acquire);
     for _ in 0..20 {
-        if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+        if unsafe { OpenClipboard(owner) } != 0 {
             return true;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -295,13 +295,10 @@ pub fn read_clipboard_text() -> Option<String> {
         if !handle.is_null() {
             let data = GlobalLock(handle) as *const u16;
             if !data.is_null() {
-                let mut length = 0;
-                while *data.add(length) != 0 {
-                    length += 1;
-                }
-                text = Some(String::from_utf16_lossy(std::slice::from_raw_parts(
-                    data, length,
-                )));
+                // Another app wrote this, so don't trust it to end in a zero.
+                let all = std::slice::from_raw_parts(data, GlobalSize(handle) / 2);
+                let length = all.iter().position(|&c| c == 0).unwrap_or(all.len());
+                text = Some(String::from_utf16_lossy(&all[..length]));
                 GlobalUnlock(handle);
             }
         }

@@ -99,12 +99,6 @@ impl Shortcut {
     pub fn is_standalone_modifier(&self) -> bool {
         matches!(self.key, 0xA1 | 0xA3 | 0xA5)
     }
-
-    /// Alt or Win alone, released after a swallowed key, opens the menu bar or
-    /// Start. A harmless extra key event in between prevents that.
-    pub fn needs_menu_mask(&self) -> bool {
-        self.alt || self.win
-    }
 }
 
 fn key_code(name: &str) -> Option<u16> {
@@ -153,7 +147,8 @@ mod tests {
         assert_eq!(Shortcut::parse(" alt + d ").unwrap().label, "Alt+D");
         assert_eq!(Shortcut::parse("RightCtrl").unwrap().key, 0xA3);
         assert_eq!(Shortcut::parse("CapsLock").unwrap().label, "CapsLock");
-        assert!(Shortcut::parse("Win+Space").unwrap().needs_menu_mask());
+        assert!(Shortcut::parse("Win+Space").unwrap().has_modifiers());
+        assert!(!Shortcut::parse("F13").unwrap().has_modifiers());
     }
 
     #[test]

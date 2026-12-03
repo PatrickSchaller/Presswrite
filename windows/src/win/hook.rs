@@ -14,6 +14,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::{
+    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
@@ -25,12 +28,16 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 static SHORTCUT: Mutex<Option<Shortcut>> = Mutex::new(None);
 static HELD: AtomicBool = AtomicBool::new(false);
+/// The shortcut's key went down without the right modifiers and was let
+/// through, so its repeats and release must be let through too.
+static PASSED: AtomicBool = AtomicBool::new(false);
 static CANCEL_ARMED: AtomicBool = AtomicBool::new(false);
 static ACCEPT_INJECTED: AtomicBool = AtomicBool::new(false);
 
 pub fn set_shortcut(shortcut: Shortcut) {
     *SHORTCUT.lock().unwrap() = Some(shortcut);
     HELD.store(false, Ordering::Release);
+    PASSED.store(false, Ordering::Release);
 }
 
 /// While true, Escape cancels the dictation instead of reaching the app.
@@ -48,6 +55,9 @@ pub fn start() -> Result<(), String> {
     std::thread::Builder::new()
         .name("presswrite-keyboard".into())
         .spawn(move || unsafe {
+            // Windows drops a hook that answers too slowly, and Whisper keeps
+            // the other cores busy while it transcribes.
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
             let hook = SetWindowsHookExW(
                 WH_KEYBOARD_LL,
                 Some(keyboard),
@@ -105,19 +115,28 @@ fn handle(key: u16, down: bool, up: bool) -> bool {
         if HELD.load(Ordering::Acquire) {
             return true; // Auto-repeat while held.
         }
+        if PASSED.load(Ordering::Acquire) {
+            return false; // Auto-repeat of a press we let through.
+        }
         if !modifiers_match(shortcut) {
+            PASSED.store(true, Ordering::Release);
             return false;
         }
         HELD.store(true, Ordering::Release);
-        post(AppEvent::ShortcutPressed(now()));
-        if shortcut.needs_menu_mask() {
+        // Before the press, so the mask key goes out before you can let go
+        // of the modifiers.
+        if shortcut.has_modifiers() {
             post(AppEvent::MaskMenuKey);
         }
+        post(AppEvent::ShortcutPressed(now()));
         return true;
     }
-    if up && HELD.swap(false, Ordering::AcqRel) {
-        post(AppEvent::ShortcutReleased(now()));
-        return true;
+    if up {
+        if HELD.swap(false, Ordering::AcqRel) {
+            post(AppEvent::ShortcutReleased(now()));
+            return true;
+        }
+        PASSED.store(false, Ordering::Release);
     }
     false
 }
@@ -125,6 +144,11 @@ fn handle(key: u16, down: bool, up: bool) -> bool {
 /// The exact set of modifiers must be down, so Ctrl+Shift+Alt+Space doesn't
 /// trigger a Ctrl+Shift+Space shortcut.
 fn modifiers_match(shortcut: &Shortcut) -> bool {
+    // A key like RightAlt can't have modifiers. On AltGr layouts Windows also
+    // sends a fake Ctrl with it, which mustn't stop it from working.
+    if shortcut.is_standalone_modifier() {
+        return true;
+    }
     let pressed = |key: u16| unsafe { GetAsyncKeyState(key as i32) } as u16 & 0x8000 != 0;
     pressed(VK_CONTROL) == shortcut.ctrl
         && pressed(VK_SHIFT) == shortcut.shift
