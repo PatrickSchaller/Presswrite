@@ -4,3 +4,4 @@
 # that folder layout, and the copy fails there. Rust 1.97 works. Move on once
 # transcribe-rs supports a newer ort.
 channel = "1.97.0"
+components = ["rustfmt", "clippy"]

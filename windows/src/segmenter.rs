@@ -3,17 +3,19 @@
 //! Short dictations stay in one piece. Once a take passes ten seconds, it is
 //! cut in the middle of a sustained pause so earlier sections can be
 //! recognized while you are still talking. No section grows past 18 seconds.
+//! Those are Whisper's limits; Parakeet uses longer ones (see `new`).
 
 pub const SAMPLE_RATE: usize = 16_000;
 const FRAME: usize = 320; // 20 ms
-const MINIMUM_SECTION: usize = SAMPLE_RATE * 10;
-const MAXIMUM_SECTION: usize = SAMPLE_RATE * 18;
 const PAUSE_FRAMES: usize = 35;
 const QUIETER_SEARCH_FRAMES: usize = 100;
 const QUIET_AVERAGE_FRAMES: usize = 5;
 
-#[derive(Default)]
 pub struct PauseSegmenter {
+    /// Cut at a pause only after this many samples.
+    minimum: usize,
+    /// Never let a section grow past this many samples.
+    maximum: usize,
     pending: Vec<f32>,
     powers: Vec<f32>,
     quiet_frames: usize,
@@ -21,7 +23,26 @@ pub struct PauseSegmenter {
     peak_power: f32,
 }
 
+impl Default for PauseSegmenter {
+    /// Whisper's limits, which keep its 30-second window from filling up.
+    fn default() -> Self {
+        Self::new(10, 18)
+    }
+}
+
 impl PauseSegmenter {
+    pub fn new(minimum_seconds: usize, maximum_seconds: usize) -> Self {
+        Self {
+            minimum: SAMPLE_RATE * minimum_seconds,
+            maximum: SAMPLE_RATE * maximum_seconds,
+            pending: Vec::new(),
+            powers: Vec::new(),
+            quiet_frames: 0,
+            earlier_pause: None,
+            peak_power: 0.0,
+        }
+    }
+
     pub fn append(&mut self, samples: &[f32]) -> Vec<Vec<f32>> {
         self.pending.extend_from_slice(samples);
         let mut sections = Vec::new();
@@ -43,16 +64,16 @@ impl PauseSegmenter {
 
             if self.quiet_frames >= PAUSE_FRAMES {
                 let cut = (self.powers.len() - PAUSE_FRAMES / 2) * FRAME;
-                if cut >= MINIMUM_SECTION {
+                if cut >= self.minimum {
                     sections.push(self.take(cut));
                     continue;
                 }
-                if cut >= MINIMUM_SECTION / 2 {
+                if cut >= self.minimum / 2 {
                     self.earlier_pause = Some(cut);
                 }
             }
 
-            if self.powers.len() * FRAME >= MAXIMUM_SECTION {
+            if self.powers.len() * FRAME >= self.maximum {
                 // Avoid making Whisper decode a full 30-second window. Prefer a
                 // real earlier pause, otherwise the quietest recent moment.
                 let cut = self
@@ -173,6 +194,16 @@ mod tests {
         let mut joined = early[0].clone();
         joined.extend(s.finish());
         assert_eq!(joined, recording);
+    }
+
+    #[test]
+    fn longer_limits_keep_a_twenty_second_take_whole() {
+        let speech = vec![0.08f32; 7 * RATE];
+        let quiet = vec![0.0f32; RATE];
+        let recording = concat(&[&speech, &quiet, &speech, &quiet, &speech]);
+        let mut s = PauseSegmenter::new(20, 30);
+        assert!(s.append(&recording).is_empty());
+        assert_eq!(s.finish(), recording);
     }
 
     #[test]

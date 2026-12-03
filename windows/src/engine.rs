@@ -220,7 +220,9 @@ fn run(receiver: Receiver<Command>, events: impl Fn(Event)) {
                 take = Some(Take {
                     id,
                     resampler: Resampler::new(input_rate, SAMPLE_RATE as u32),
-                    segmenter: PauseSegmenter::default(),
+                    segmenter: transcriber
+                        .as_ref()
+                        .map_or_else(PauseSegmenter::default, Transcriber::segmenter),
                     vocabulary,
                     cancel,
                     accepted: 0,
@@ -390,6 +392,18 @@ impl Transcriber {
         }
         let _ = transcriber.recognize(&warmup, "", &Arc::new(AtomicBool::new(false)));
         Ok((transcriber, summary))
+    }
+
+    /// How to cut a long dictation into sections decoded while you talk.
+    /// Each cut is a place where the model ends a sentence and starts the
+    /// next with a capital, even if you only paused mid-sentence. Parakeet is
+    /// fast enough to decode 20 seconds at once when you let go, so it keeps
+    /// a dictation whole for longer and gets the punctuation right.
+    fn segmenter(&self) -> PauseSegmenter {
+        match self.recognizer {
+            Recognizer::Whisper(_) => PauseSegmenter::default(),
+            Recognizer::Parakeet(_) => PauseSegmenter::new(20, 30),
+        }
     }
 
     pub fn transcribe(
