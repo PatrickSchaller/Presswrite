@@ -28,11 +28,12 @@ The build happens in `C:\pw-build`. whisper.cpp's GPU shader build nests folders
 
 If PowerShell says running scripts is disabled, use `powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1`.
 
-To build by hand, keep the build folder short:
+To build by hand, keep the build folder short, then copy the exes next to `models`:
 
 ```powershell
 $env:CARGO_TARGET_DIR = 'C:\pw-build'
 cargo build --release --features vulkan
+Copy-Item C:\pw-build\release\presswrite*.exe app\
 ```
 
 Other builds:
@@ -53,7 +54,7 @@ Start `app\presswrite.exe`. A tray icon appears, and once the model loads you'll
 
 A dictation can run for up to 3 minutes. While you talk, Presswrite cuts the audio at natural pauses and transcribes each section in the background. Text arrives soon after you let go, even after a long dictation.
 
-The tray icon is cyan when ready, red while listening, amber while transcribing or loading, and grey if the model couldn't load. Right-click it for:
+The tray icon is cyan when ready, red while listening, amber while transcribing or loading, and grey if the model couldn't load. Windows 11 may tuck a new icon under the **^** arrow next to the clock. Drag it onto the taskbar to keep it in view. Right-click it for:
 
 - **Copy Last Dictation**
 - **Open Settings…** opens `%APPDATA%\Presswrite\config.toml` in Notepad.
