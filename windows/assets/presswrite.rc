@@ -1,0 +1,2 @@
+// The app icon, embedded by build.rs. Resource id 1 is also the window icon.
+1 ICON "assets/presswrite.ico"

@@ -14,7 +14,7 @@ This is a Rust port of the macOS app in `../Sources`. Gestures, pause-aware sect
 
 Presswrite goes in `%LOCALAPPDATA%\Programs\Presswrite`, with a Start menu entry. To update, run a newer installer: it closes Presswrite, replaces it, and keeps the model and your settings. To remove it, use Settings › Apps › Installed apps. Your settings and log in `%APPDATA%\Presswrite` stay.
 
-It needs two things most PCs already have. If Windows says `VCRUNTIME140.dll` or `MSVCP140.dll` is missing, install the Visual C++ runtime with `winget install Microsoft.VCRedist.2015+.x64`. If it says `vulkan-1.dll` is missing, update your graphics driver, which installs it.
+It needs the Visual C++ runtime, which most PCs already have. If Windows says `VCRUNTIME140.dll` or `MSVCP140.dll` is missing, install it with `winget install Microsoft.VCRedist.2015+.x64`. Whisper models also need `vulkan-1.dll`, which graphics drivers install: on a PC without one, such as a virtual machine, Presswrite says so when loading a Whisper model, and Parakeet works as usual.
 
 ### Publishing a release
 

@@ -27,7 +27,7 @@ use windows_sys::Win32::UI::Controls::SetWindowTheme;
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
-    GetDlgCtrlID, HMENU, RegisterClassW, SW_SHOWNORMAL, SWP_NOZORDER, SendMessageW,
+    GetDlgCtrlID, HMENU, LoadIconW, RegisterClassW, SW_SHOWNORMAL, SWP_NOZORDER, SendMessageW,
     SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, WM_CLOSE, WM_COMMAND,
     WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_PAINT, WM_SETFONT, WNDCLASSW, WS_CAPTION,
     WS_CHILD, WS_EX_TOPMOST, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
@@ -151,6 +151,8 @@ impl Picker {
             wc.lpfnWndProc = Some(procedure);
             wc.hInstance = instance;
             wc.lpszClassName = class.as_ptr();
+            // Resource id 1, the app icon (assets/presswrite.rc), as MAKEINTRESOURCE does.
+            wc.hIcon = LoadIconW(instance, std::ptr::without_provenance(1));
             RegisterClassW(&wc);
         });
         let (title, instructions, reset) = match kind {

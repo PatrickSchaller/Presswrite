@@ -68,3 +68,4 @@ debug = "line-tables-only"
 
 [build-dependencies]
 embed-manifest = "1.5"
+embed-resource = "3.0.12"
