@@ -1,0 +1,7 @@
+[env]
+# With the Visual Studio generator, the cmake crate replaces CMake's release
+# flags and drops /O2, which leaves whisper.cpp unoptimized and about 30 times
+# slower. whisper-rs-sys passes CMAKE_* variables to CMake, and the cmake crate
+# leaves a flag alone once it's set. These flags work with MSVC, gcc and clang.
+CMAKE_C_FLAGS_RELEASE = "-O2 -DNDEBUG"
+CMAKE_CXX_FLAGS_RELEASE = "-O2 -DNDEBUG"

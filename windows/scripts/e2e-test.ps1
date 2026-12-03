@@ -121,6 +121,7 @@ function Step([string] $name) { Write-Host "-- $name" }
 $app = $null
 $form = $null
 $failed = $false
+$started = Get-Date
 try {
     Set-Clipboard -Value 'clipboard before dictation'
 
@@ -199,5 +200,11 @@ try {
     Write-Host ''
     Write-Host "Presswrite log ($log):"
     if (Test-Path $log) { Get-Content -LiteralPath $log | ForEach-Object { Write-Host "  $_" } }
+    if ($failed) {
+        # Windows Error Reporting names the module and code of a crash.
+        Get-WinEvent -ErrorAction SilentlyContinue -FilterHashtable @{
+            LogName = 'Application'; ProviderName = 'Application Error'; StartTime = $started
+        } | ForEach-Object { Write-Host ''; Write-Host $_.Message }
+    }
 }
 if ($failed) { exit 1 }

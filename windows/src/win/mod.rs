@@ -13,6 +13,7 @@
 
 mod app;
 mod audio;
+mod crash;
 mod hook;
 mod insert;
 mod overlay;

@@ -39,6 +39,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",
@@ -52,3 +54,5 @@ windows-sys = { version = "0.61", features = [
 
 [profile.release]
 lto = "thin"
+# Function names and lines for the crash log, at no cost to speed.
+debug = "line-tables-only"

@@ -101,6 +101,7 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 }
 
 pub fn run() {
+    super::crash::install();
     // With no console, a crash would otherwise vanish without a trace.
     std::panic::set_hook(Box::new(|info| {
         warn(&format!(

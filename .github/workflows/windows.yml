@@ -38,8 +38,8 @@ jobs:
           path: |
             ~/.cargo/registry
             C:\pw-build
-          key: windows-${{ env.VULKAN_VERSION }}-${{ hashFiles('windows/Cargo.lock') }}-${{ github.sha }}
-          restore-keys: windows-${{ env.VULKAN_VERSION }}-${{ hashFiles('windows/Cargo.lock') }}-
+          key: windows-${{ env.VULKAN_VERSION }}-${{ hashFiles('windows/Cargo.lock', 'windows/.cargo/config.toml') }}-${{ github.sha }}
+          restore-keys: windows-${{ env.VULKAN_VERSION }}-${{ hashFiles('windows/Cargo.lock', 'windows/.cargo/config.toml') }}-
 
       - name: Install the Vulkan SDK
         run: |
