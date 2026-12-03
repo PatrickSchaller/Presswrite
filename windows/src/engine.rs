@@ -62,7 +62,9 @@ unsafe extern "C" fn native_log(
         let about_gpu = ["vulkan", "cuda", "gpu", "backend", "device"]
             .iter()
             .any(|word| lower.contains(word));
-        if !line.is_empty() && (pending.1 >= WARN || (pending.1 == INFO && about_gpu)) {
+        // Vulkan names the graphics card only in its debug lines, and has few.
+        let vulkan = line.starts_with("ggml_vulkan:");
+        if !line.is_empty() && (pending.1 >= WARN || (pending.1 == INFO && about_gpu) || vulkan) {
             sink(line);
         }
     }

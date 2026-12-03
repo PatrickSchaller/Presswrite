@@ -57,6 +57,7 @@ The tray icon is cyan when ready, red while listening, amber while transcribing 
 - **Open Settings…** opens `%APPDATA%\Presswrite\config.toml` in Notepad.
 - **Reload Settings** applies your changes without restarting.
 - **Open Models Folder**
+- **Open Log** shows what Presswrite did and how long each step took. It never records what you said.
 - **Quit Presswrite**
 
 To start Presswrite when you sign in, press Win+R, type `shell:startup`, and put a shortcut to `presswrite.exe` in that folder.
@@ -81,13 +82,24 @@ Other models: `.\scripts\get-model.ps1 small.en-q8_0` (264 MB, good on CPU only)
 
 ## How text gets in
 
-Presswrite puts the text on the clipboard and sends Ctrl+V to the window that was focused when you pressed the shortcut. Dictated text is kept out of clipboard history (Win+V) and cloud clipboard. Your previous clipboard text comes back 0.45 s later, unless something else changed the clipboard in the meantime.
+Presswrite puts the text on the clipboard and sends Ctrl+V to the window that was focused when you pressed the shortcut. Dictated text is kept out of clipboard history (Win+V) and cloud clipboard. Your previous clipboard text comes back 0.8 s later, unless something else changed the clipboard in the meantime.
 
 Sometimes the text is copied instead of pasted. The overlay tells you which case you hit:
 
 - **Focus changed**: you switched windows while it was transcribing.
-- **That app runs as administrator**: Windows doesn't let a normal app type into an elevated one. Press Ctrl+V yourself, or run Presswrite as administrator too.
 - **Password field · nothing inserted**: Presswrite won't put dictation into a password box.
+
+Windows keeps normal apps from seeing keys typed into an app running as administrator. While one is in front, the shortcut goes to that app and Presswrite doesn't hear it. To dictate into admin apps, run Presswrite as administrator too.
+
+## If something's not right
+
+Open the log from the tray menu first. It records each step with timings, which usually points to the cause.
+
+- **"No speech heard" every time**: check Settings › Privacy & security › Microphone, and turn on **Let desktop apps access your microphone**. Presswrite uses the default input device in Settings › System › Sound.
+- **Is it using the GPU?** Look for `whisper:` lines in the log. A `ggml_vulkan: 0 = <your card>` line and `using Vulkan0 backend` mean yes. `no GPU found` means it's on the CPU, so check that you built with `--features vulkan` and your graphics driver is current.
+- **Slow on the first dictation after starting**: the model loads and warms up for a few seconds at start. The log says when it's ready.
+- **The model didn't load**: the message says why. After fixing it, choose **Reload Settings**.
+- **Presswrite stopped**: a crash shows a message and goes into the log. Start it again from `presswrite.exe`.
 
 ## Test recognition without the app
 
@@ -119,6 +131,14 @@ It prints the text, then a line like `11.0 s of audio · 1/1 sections ready on r
 | `src/win/app.rs` | Ties it together on the UI thread | `App.swift` |
 
 Everything outside `src/win` is plain Rust with tests. On any OS, `cargo test --lib` runs them and `cargo run --release --bin presswrite-transcribe -- file.wav` transcribes.
+
+`scripts\e2e-test.ps1` tests the whole app on a Windows desktop. It presses the shortcut with simulated keys, plays a WAV file instead of the microphone (the `PRESSWRITE_TEST_AUDIO` setting), and checks the words land in a text box. It covers hold-to-talk, clipboard restore, a quick tap, Escape and double-tap. It uses its own settings folder, so quit Presswrite before running it, and keep your hands off the keyboard and mouse:
+
+```powershell
+.\scripts\e2e-test.ps1 -Wav sample.wav -Expect 'a phrase you said' -Gpu
+```
+
+The GitHub Actions workflow in `.github/workflows/windows.yml` runs the build, the tests, and this script on a Windows machine whenever something under `windows/` changes. It has no GPU, so speech runs on the CPU there.
 
 ## Not ported yet
 
