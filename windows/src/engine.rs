@@ -17,9 +17,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use transcribe_rs::onnx::Quantization;
-use transcribe_rs::onnx::parakeet::ParakeetModel;
+use transcribe_rs::onnx::parakeet::{ParakeetModel, ParakeetParams, TimestampGranularity};
 use transcribe_rs::vad::{SileroVad, Vad};
-use transcribe_rs::{SpeechModel, TranscribeOptions};
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
 };
@@ -182,8 +181,38 @@ struct Take {
     vocabulary: Arc<Vocabulary>,
     cancel: Arc<AtomicBool>,
     accepted: usize,
-    sections: Vec<(String, Instant)>,
+    /// Samples handed to the recognizer so far: where the next section starts.
+    decoded: usize,
+    /// The end of the last section, decoded again with the next one.
+    overlap: Vec<f32>,
+    /// Whisper's text, one entry per section.
+    texts: Vec<String>,
+    /// Parakeet's words, joined across sections.
+    words: Vec<Word>,
+    /// When each section with speech was decoded, for the log.
+    ready: Vec<Instant>,
     failure: Option<String>,
+}
+
+/// Seconds of the previous section that Parakeet decodes again with the next
+/// one. Decoded alone, a section ends with a period and the next starts with
+/// a capital, even where you only paused mid-sentence.
+const OVERLAP: usize = SAMPLE_RATE * 4;
+
+/// A word Parakeet heard, timed in seconds from the start of the take (or,
+/// fresh from the recognizer, from the start of the audio it was given).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Word {
+    text: String,
+    start: f32,
+}
+
+/// What a recognizer returns for a section.
+pub enum Recognized {
+    /// Whisper's text.
+    Text(String),
+    /// Parakeet's words with their times, so sections can be joined.
+    Words(Vec<Word>),
 }
 
 fn run(receiver: Receiver<Command>, events: impl Fn(Event)) {
@@ -226,7 +255,11 @@ fn run(receiver: Receiver<Command>, events: impl Fn(Event)) {
                     vocabulary,
                     cancel,
                     accepted: 0,
-                    sections: Vec::new(),
+                    decoded: 0,
+                    overlap: Vec::new(),
+                    texts: Vec::new(),
+                    words: Vec::new(),
+                    ready: Vec::new(),
                     failure: None,
                 });
             }
@@ -263,20 +296,21 @@ fn run(receiver: Receiver<Command>, events: impl Fn(Event)) {
                     Some(error) => Err(error),
                     None => {
                         let raw = current
-                            .sections
+                            .texts
                             .iter()
-                            .map(|(text, _)| text.as_str())
+                            .map(String::as_str)
+                            .chain(current.words.iter().map(|word| word.text.as_str()))
                             .collect::<Vec<_>>()
                             .join(" ");
                         let text = cleanup::light(&current.vocabulary.apply(&raw));
                         Ok(Transcript {
                             raw,
                             text,
-                            sections: current.sections.len(),
+                            sections: current.ready.len(),
                             ready_on_release: current
-                                .sections
+                                .ready
                                 .iter()
-                                .filter(|(_, at)| *at <= released)
+                                .filter(|at| **at <= released)
                                 .count(),
                             audio_seconds: current.accepted as f64 / SAMPLE_RATE as f64,
                             release_to_text: released.elapsed(),
@@ -306,6 +340,10 @@ fn accept(
 }
 
 fn decode(take: &mut Take, audio: &[f32], transcriber: Option<&mut Transcriber>, load_error: &str) {
+    let start = take.decoded;
+    take.decoded += audio.len();
+    let tail = audio[audio.len().saturating_sub(OVERLAP)..].to_vec();
+    let overlap = std::mem::replace(&mut take.overlap, tail);
     if take.failure.is_some()
         || take.cancel.load(Ordering::Relaxed)
         || !segmenter::has_speech(audio)
@@ -316,11 +354,50 @@ fn decode(take: &mut Take, audio: &[f32], transcriber: Option<&mut Transcriber>,
         take.failure = Some(load_error.to_string());
         return;
     };
-    match transcriber.transcribe(audio, &take.vocabulary.prompt, &take.cancel) {
-        Ok(text) if !text.is_empty() => take.sections.push((text, Instant::now())),
+    match transcriber.transcribe(&overlap, audio, &take.vocabulary.prompt, &take.cancel) {
+        Ok(Recognized::Text(text)) if !text.is_empty() => {
+            take.texts.push(text);
+            take.ready.push(Instant::now());
+        }
+        Ok(Recognized::Words(words)) if !words.is_empty() => {
+            let seconds = |samples: usize| samples as f32 / SAMPLE_RATE as f32;
+            let (from, to) = (seconds(start - overlap.len()), seconds(start));
+            let words = words.into_iter().map(|word| Word {
+                start: word.start + from,
+                ..word
+            });
+            join(&mut take.words, words, from, to);
+            take.ready.push(Instant::now());
+        }
         Ok(_) => {}
         Err(error) => take.failure = Some(error),
     }
+}
+
+/// Adds a section's words to the take's. `new` was decoded from `from` on,
+/// and the take's words reach `to`, so both decodes cover `from..to`. Each
+/// keeps its words on its own side of the longest pause in the middle of
+/// that stretch, so every word near the join was heard with context on both
+/// sides.
+fn join(words: &mut Vec<Word>, new: impl IntoIterator<Item = Word>, from: f32, to: f32) {
+    let seam = seam(words, from, to);
+    words.retain(|word| word.start < seam);
+    words.extend(new.into_iter().filter(|word| word.start >= seam));
+}
+
+/// Where to switch from one decode to the other: just before the word that
+/// follows the longest gap between word starts, at least a second inside
+/// both ends of the overlap. Word end times aren't reliable (each runs up to
+/// the next word), so gaps are measured between starts.
+fn seam(words: &[Word], from: f32, to: f32) -> f32 {
+    let margin = ((to - from) / 4.0).min(1.0);
+    let inside = (from + margin)..=(to - margin);
+    words
+        .windows(2)
+        .filter(|pair| inside.contains(&pair[1].start))
+        .max_by(|a, b| (a[1].start - a[0].start).total_cmp(&(b[1].start - b[0].start)))
+        .map(|pair| pair[1].start - ((pair[1].start - pair[0].start) / 2.0).min(0.2))
+        .unwrap_or((from + to) / 2.0)
 }
 
 /// Speech probability that counts as speech. Lower than Silero's usual 0.5,
@@ -390,7 +467,11 @@ impl Transcriber {
         if let Some(vad) = transcriber.vad.as_mut() {
             let _ = speech_span(vad, &warmup);
         }
-        let _ = transcriber.recognize(&warmup, "", &Arc::new(AtomicBool::new(false)));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let _ = match &mut transcriber.recognizer {
+            Recognizer::Whisper(whisper) => whisper.transcribe(&warmup, "", &cancel).map(|_| ()),
+            Recognizer::Parakeet(parakeet) => parakeet_words(parakeet, &warmup).map(|_| ()),
+        };
         Ok((transcriber, summary))
     }
 
@@ -406,44 +487,77 @@ impl Transcriber {
         }
     }
 
+    /// Recognizes a section. `overlap` is the end of the previous section:
+    /// Parakeet decodes it again so the two can be joined, and its words are
+    /// timed from the start of `overlap`. Whisper ignores it.
     pub fn transcribe(
         &mut self,
+        overlap: &[f32],
         audio: &[f32],
         vocabulary: &str,
         cancel: &Arc<AtomicBool>,
-    ) -> Result<String, String> {
+    ) -> Result<Recognized, String> {
+        let nothing = Ok(Recognized::Text(String::new()));
         if cancel.load(Ordering::Relaxed) {
-            return Ok(String::new());
+            return nothing;
         }
         // Only the part with speech, so silence costs nothing and can't be
-        // misheard as words.
-        let audio = match self.vad.as_mut() {
+        // misheard as words. Speech in the overlap belongs to the previous
+        // section, so only the new audio counts.
+        let span = match self.vad.as_mut() {
             Some(vad) => match speech_span(vad, audio)? {
-                Some(span) => &audio[span],
-                None => return Ok(String::new()),
+                Some(span) => span,
+                None => return nothing,
             },
-            None if segmenter::has_speech(audio) => audio,
-            None => return Ok(String::new()),
+            None if segmenter::has_speech(audio) => 0..audio.len(),
+            None => return nothing,
         };
-        self.recognize(audio, vocabulary, cancel)
-    }
-
-    fn recognize(
-        &mut self,
-        audio: &[f32],
-        vocabulary: &str,
-        cancel: &Arc<AtomicBool>,
-    ) -> Result<String, String> {
         match &mut self.recognizer {
-            Recognizer::Whisper(whisper) => whisper.transcribe(audio, vocabulary, cancel),
-            // Parakeet takes no spelling hints. The vocabulary's
-            // "heard -> correct" fixes still apply to its text afterwards.
-            Recognizer::Parakeet(parakeet) => parakeet
-                .transcribe(audio, &TranscribeOptions::default())
-                .map(|result| result.text.trim().to_string())
-                .map_err(|e| format!("Parakeet couldn’t finish this recording: {e}")),
+            Recognizer::Whisper(whisper) => whisper
+                .transcribe(&audio[span], vocabulary, cancel)
+                .map(Recognized::Text),
+            Recognizer::Parakeet(parakeet) => {
+                // Leading silence is trimmed only for a first section.
+                let (samples, skipped) = if overlap.is_empty() {
+                    (audio[span.clone()].to_vec(), span.start)
+                } else {
+                    ([overlap, &audio[..span.end]].concat(), 0)
+                };
+                let shift = skipped as f32 / SAMPLE_RATE as f32;
+                Ok(Recognized::Words(
+                    parakeet_words(parakeet, &samples)?
+                        .into_iter()
+                        .map(|word| Word {
+                            start: word.start + shift,
+                            ..word
+                        })
+                        .collect(),
+                ))
+            }
         }
     }
+}
+
+/// Parakeet's words with their start times. Parakeet takes no spelling
+/// hints; the vocabulary's "heard -> correct" fixes still apply afterwards.
+fn parakeet_words(parakeet: &mut ParakeetModel, samples: &[f32]) -> Result<Vec<Word>, String> {
+    let words = ParakeetParams {
+        timestamp_granularity: Some(TimestampGranularity::Word),
+        ..Default::default()
+    };
+    let result = parakeet
+        .transcribe_with(samples, &words)
+        .map_err(|e| format!("Parakeet couldn’t finish this recording: {e}"))?;
+    Ok(result
+        .segments
+        .unwrap_or_default()
+        .into_iter()
+        .map(|word| Word {
+            text: word.text.trim().to_string(),
+            start: word.start,
+        })
+        .filter(|word| !word.text.is_empty())
+        .collect())
 }
 
 /// The stretch of `audio` with speech in it plus a little margin, or None
@@ -657,7 +771,75 @@ unsafe extern "C" fn should_abort(flag: *mut std::ffi::c_void) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::repeats_itself;
+    use super::{Word, join, repeats_itself};
+
+    fn words(timed: &[(&str, f32)]) -> Vec<Word> {
+        timed
+            .iter()
+            .map(|&(text, start)| Word {
+                text: text.into(),
+                start,
+            })
+            .collect()
+    }
+
+    fn text(words: &[Word]) -> String {
+        words
+            .iter()
+            .map(|w| w.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn joins_sections_at_the_pause_in_the_overlap() {
+        // The first section ends at 20 s, so its decode ended the sentence there.
+        let mut take = words(&[
+            ("We", 15.0),
+            ("should", 15.4),
+            ("go", 16.0),
+            ("to", 17.6),
+            ("the", 18.0),
+            ("store.", 18.4),
+        ]);
+        // The next decode starts 4 s back. Its first word had nothing before it,
+        // but its version of "store" heard what came next.
+        let next = words(&[
+            ("Go", 16.0),
+            ("to", 17.6),
+            ("the", 18.0),
+            ("store", 18.4),
+            ("and", 20.3),
+            ("buy", 20.6),
+            ("milk.", 21.0),
+        ]);
+        join(&mut take, next, 16.0, 20.0);
+        assert_eq!(text(&take), "We should go to the store and buy milk.");
+    }
+
+    #[test]
+    fn first_section_keeps_every_word() {
+        let mut take = Vec::new();
+        join(
+            &mut take,
+            words(&[("Hello", 0.3), ("there.", 0.7)]),
+            0.0,
+            0.0,
+        );
+        assert_eq!(text(&take), "Hello there.");
+    }
+
+    #[test]
+    fn silent_overlap_keeps_both_sides() {
+        let mut take = words(&[("Done.", 10.0)]);
+        join(
+            &mut take,
+            words(&[("Next", 21.0), ("thing.", 21.4)]),
+            16.0,
+            20.0,
+        );
+        assert_eq!(text(&take), "Done. Next thing.");
+    }
 
     #[test]
     fn finds_a_repeated_sentence() {

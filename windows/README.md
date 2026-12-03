@@ -72,7 +72,7 @@ Start `app\presswrite.exe`. A tray icon appears, and once the model loads you'll
 | Double-tap the shortcut | Hands-free: keeps listening until you tap again |
 | Press **Escape** while listening or transcribing | Cancels |
 
-A dictation can run for up to 3 minutes. Long dictations are cut at natural pauses, and each section is transcribed in the background while you talk, so text arrives soon after you let go. Each cut is a place where the model may end a sentence you only paused in, so Parakeet keeps the first 20 seconds in one piece (Whisper cuts after 10).
+A dictation can run for up to 3 minutes. Long dictations are cut at natural pauses, and each section is transcribed in the background while you talk, so text arrives soon after you let go. Decoded alone, a section ends with a period and the next starts with a capital, even if you only paused mid-sentence. So Parakeet keeps the first 20 seconds in one piece (Whisper cuts after 10), and decodes the last 4 seconds before each cut again with the next section, joining the two at a pause where both decodes had context.
 
 The tray icon is cyan when ready, red while listening, amber while transcribing or loading, and grey if the model couldn't load. Windows 11 may tuck a new icon under the **^** arrow next to the clock. Drag it onto the taskbar to keep it in view. Right-click it for:
 
