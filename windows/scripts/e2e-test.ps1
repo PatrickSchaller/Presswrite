@@ -28,8 +28,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-if (-not $Exe) { $Exe = Join-Path $root 'target\release\presswrite.exe' }
-if (-not $Model) { $Model = Join-Path $root 'target\release\models\ggml-large-v3-turbo-q8_0.bin' }
+if (-not $Exe) { $Exe = Join-Path $root 'app\presswrite.exe' }
+if (-not $Model) { $Model = Join-Path $root 'app\models\ggml-large-v3-turbo-q8_0.bin' }
 $Wav = (Resolve-Path $Wav).Path
 $Model = (Resolve-Path $Model).Path
 $Exe = (Resolve-Path $Exe).Path

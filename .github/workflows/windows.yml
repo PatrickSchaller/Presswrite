@@ -26,6 +26,8 @@ jobs:
     env:
       VULKAN_VERSION: 1.4.363.1
       CARGO_TERM_COLOR: never
+      # Short on purpose: the Vulkan shader build nests folders deeply.
+      CARGO_TARGET_DIR: C:\pw-build
     steps:
       - uses: actions/checkout@v4
 
@@ -35,8 +37,7 @@ jobs:
         with:
           path: |
             ~/.cargo/registry
-            windows/target
-            !windows/target/release/models
+            C:\pw-build
           key: windows-${{ env.VULKAN_VERSION }}-${{ hashFiles('windows/Cargo.lock') }}-${{ github.sha }}
           restore-keys: windows-${{ env.VULKAN_VERSION }}-${{ hashFiles('windows/Cargo.lock') }}-
 
@@ -66,7 +67,7 @@ jobs:
 
       - name: Transcribe a file on the CPU
         run: |
-          $text = .\target\release\presswrite-transcribe.exe "$env:RUNNER_TEMP\jfk.wav" --model target\release\models\ggml-base.en-q5_1.bin --cpu
+          $text = .\app\presswrite-transcribe.exe "$env:RUNNER_TEMP\jfk.wav" --model app\models\ggml-base.en-q5_1.bin --cpu
           if ($LASTEXITCODE -ne 0) { throw "presswrite-transcribe failed with exit code $LASTEXITCODE" }
           Write-Host $text
           if ($text -notmatch 'fellow Americans') { throw 'Unexpected transcript' }
@@ -74,7 +75,7 @@ jobs:
       - name: Ask for the GPU on a machine without one
         continue-on-error: true
         run: |
-          $text = .\target\release\presswrite-transcribe.exe "$env:RUNNER_TEMP\jfk.wav" --model target\release\models\ggml-base.en-q5_1.bin
+          $text = .\app\presswrite-transcribe.exe "$env:RUNNER_TEMP\jfk.wav" --model app\models\ggml-base.en-q5_1.bin
           if ($LASTEXITCODE -ne 0) { throw "presswrite-transcribe failed with exit code $LASTEXITCODE" }
           Write-Host $text
           if ($text -notmatch 'fellow Americans') { throw 'Unexpected transcript' }
@@ -82,13 +83,13 @@ jobs:
       - name: Transcribe with the default large model on the CPU
         continue-on-error: true
         run: |
-          $text = .\target\release\presswrite-transcribe.exe "$env:RUNNER_TEMP\jfk.wav" --cpu
+          $text = .\app\presswrite-transcribe.exe "$env:RUNNER_TEMP\jfk.wav" --cpu
           if ($LASTEXITCODE -ne 0) { throw "presswrite-transcribe failed with exit code $LASTEXITCODE" }
           Write-Host $text
           if ($text -notmatch 'fellow Americans') { throw 'Unexpected transcript' }
 
       - name: End-to-end test of the app
-        run: .\scripts\e2e-test.ps1 -Wav "$env:RUNNER_TEMP\jfk.wav" -Expect 'fellow Americans' -Model target\release\models\ggml-base.en-q5_1.bin
+        run: .\scripts\e2e-test.ps1 -Wav "$env:RUNNER_TEMP\jfk.wav" -Expect 'fellow Americans' -Model app\models\ggml-base.en-q5_1.bin
 
       - name: Save build cache
         if: always() && steps.cache.outputs.cache-hit != 'true'
@@ -96,6 +97,5 @@ jobs:
         with:
           path: |
             ~/.cargo/registry
-            windows/target
-            !windows/target/release/models
+            C:\pw-build
           key: ${{ steps.cache.outputs.cache-primary-key }}

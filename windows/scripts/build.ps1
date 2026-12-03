@@ -2,6 +2,10 @@
 .SYNOPSIS
 Checks the build tools, builds Presswrite, and downloads the speech model if it's missing.
 
+.DESCRIPTION
+The finished app goes in the "app" folder: presswrite.exe, presswrite-transcribe.exe
+and models\. That folder is self-contained, so you can move it anywhere.
+
 .EXAMPLE
 .\scripts\build.ps1
 GPU build through Vulkan. Works with NVIDIA, AMD and Intel graphics.
@@ -44,6 +48,11 @@ if ($missing) {
     exit 1
 }
 
+# whisper.cpp's GPU build nests folders so deeply that the usual target
+# folder inside the repository goes past Windows' 260-character path limit.
+if (-not $env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = "$env:SystemDrive\pw-build" }
+Write-Host "Building in $env:CARGO_TARGET_DIR"
+
 $features = if ($Cpu) { @() } else { @('--features', 'vulkan') }
 Push-Location $root
 try {
@@ -54,8 +63,18 @@ try {
     Pop-Location
 }
 
+$app = Join-Path $root 'app'
+New-Item -ItemType Directory -Force $app | Out-Null
+foreach ($exe in 'presswrite.exe', 'presswrite-transcribe.exe') {
+    try {
+        Copy-Item -Force (Join-Path $env:CARGO_TARGET_DIR "release\$exe") $app
+    } catch {
+        throw "Couldn't replace $exe in $app. Quit Presswrite from its tray menu, then run this again."
+    }
+}
+
 & (Join-Path $PSScriptRoot 'get-model.ps1')
 
 Write-Host ''
-Write-Host "Built $root\target\release\presswrite.exe"
-Write-Host 'Run it, then hold Ctrl+Shift+Space and talk.'
+Write-Host "Presswrite is ready in $app"
+Write-Host 'Run presswrite.exe, then hold Ctrl+Shift+Space and talk.'

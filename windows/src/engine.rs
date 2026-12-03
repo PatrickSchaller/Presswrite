@@ -324,6 +324,9 @@ impl Transcriber {
         }
         let mut parameters = WhisperContextParameters::default();
         parameters.use_gpu(settings.use_gpu);
+        // Faster on the GPU (whisper.cpp turns it on by default, whisper-rs
+        // doesn't), but slower on the CPU.
+        parameters.flash_attn(settings.use_gpu);
         let path = settings
             .model
             .to_str()

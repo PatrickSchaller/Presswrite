@@ -22,15 +22,17 @@ Then, from this `windows` folder:
 .\scripts\build.ps1
 ```
 
-The script checks for the tools above and lists anything missing. It then runs `cargo build --release --features vulkan` and downloads the speech model (874 MB, SHA-256 checked) into `target\release\models`. The first build compiles whisper.cpp and its shaders, so it takes a few minutes. Later builds take seconds.
+The script checks for the tools above and lists anything missing. It then builds with `cargo build --release --features vulkan`. The finished app goes in the `app` folder: `presswrite.exe`, `presswrite-transcribe.exe`, and `models\` with the speech model (874 MB, SHA-256 checked). The first build compiles whisper.cpp and its shaders, so it takes a few minutes. Later builds take seconds.
+
+The build happens in `C:\pw-build`. whisper.cpp's GPU shader build nests folders so deeply that a build folder inside the repository goes past Windows' 260-character path limit.
 
 If PowerShell says running scripts is disabled, use `powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1`.
 
-To do it by hand instead:
+To build by hand, keep the build folder short:
 
 ```powershell
+$env:CARGO_TARGET_DIR = 'C:\pw-build'
 cargo build --release --features vulkan
-.\scripts\get-model.ps1
 ```
 
 Other builds:
@@ -40,7 +42,7 @@ Other builds:
 
 ## Run
 
-Start `target\release\presswrite.exe`. A tray icon appears, and once the model loads you'll see **Presswrite is ready · hold Ctrl+Shift+Space to talk**.
+Start `app\presswrite.exe`. A tray icon appears, and once the model loads you'll see **Presswrite is ready · hold Ctrl+Shift+Space to talk**.
 
 | Do this | What happens |
 | --- | --- |
@@ -62,7 +64,7 @@ The tray icon is cyan when ready, red while listening, amber while transcribing 
 
 To start Presswrite when you sign in, press Win+R, type `shell:startup`, and put a shortcut to `presswrite.exe` in that folder.
 
-If you move `presswrite.exe`, take the `models` folder next to it along too.
+The `app` folder holds everything Presswrite needs, so you can move it anywhere. To update, quit Presswrite and run `.\scripts\build.ps1` again.
 
 ## Settings
 
@@ -106,9 +108,9 @@ Open the log from the tray menu first. It records each step with timings, which 
 `presswrite-transcribe` runs the same pipeline on a WAV file and reports timings. Use it to compare models, beam sizes, or GPU against CPU:
 
 ```powershell
-.\target\release\presswrite-transcribe.exe sample.wav
-.\target\release\presswrite-transcribe.exe sample.wav --cpu --beam 1
-.\target\release\presswrite-transcribe.exe sample.wav --realtime   # feeds audio at speaking pace, like the app
+.\app\presswrite-transcribe.exe sample.wav
+.\app\presswrite-transcribe.exe sample.wav --cpu --beam 1
+.\app\presswrite-transcribe.exe sample.wav --realtime   # feeds audio at speaking pace, like the app
 ```
 
 It prints the text, then a line like `11.0 s of audio · 1/1 sections ready on release · 0.42 s from release to text`.

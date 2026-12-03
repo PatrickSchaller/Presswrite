@@ -4,8 +4,7 @@ Downloads a Whisper speech model and checks its SHA-256.
 
 .DESCRIPTION
 Presswrite looks for models in a "models" folder next to presswrite.exe.
-By default this saves to target\release\models, which is where
-"cargo build --release" puts the exe.
+By default this saves to app\models, next to the app that build.ps1 makes.
 
 .EXAMPLE
 .\scripts\get-model.ps1
@@ -36,7 +35,7 @@ $sha256 = @{
 }
 
 if (-not $Destination) {
-    $Destination = Join-Path (Split-Path $PSScriptRoot -Parent) 'target\release\models'
+    $Destination = Join-Path (Split-Path $PSScriptRoot -Parent) 'app\models'
 }
 New-Item -ItemType Directory -Force $Destination | Out-Null
 $file = "ggml-$Model.bin"
