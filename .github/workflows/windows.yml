@@ -107,6 +107,15 @@ jobs:
           Write-Host $text
           if ($text -notmatch 'fellow Americans') { throw 'Unexpected transcript' }
 
+      # As if you stop talking, pause, then let go: the last section was
+      # decoded for the live preview during the pause, so it's reused.
+      - name: Transcribe at speaking pace with a pause before letting go
+        run: |
+          $text = .\app\presswrite-transcribe.exe "$env:RUNNER_TEMP\jfk.wav" --realtime --pause 1.5
+          if ($LASTEXITCODE -ne 0) { throw "presswrite-transcribe failed with exit code $LASTEXITCODE" }
+          Write-Host $text
+          if ($text -notmatch 'fellow Americans') { throw 'Unexpected transcript' }
+
       - name: Transcribe with Whisper on the CPU
         run: |
           $text = .\app\presswrite-transcribe.exe "$env:RUNNER_TEMP\jfk.wav" --model app\models\ggml-base.en-q5_1.bin --cpu
@@ -123,7 +132,16 @@ jobs:
           if ($text -notmatch 'fellow Americans') { throw 'Unexpected transcript' }
 
       - name: End-to-end test of the app
-        run: .\scripts\e2e-test.ps1 -Wav "$env:RUNNER_TEMP\jfk.wav" -Expect 'fellow Americans'
+        run: .\scripts\e2e-test.ps1 -Wav "$env:RUNNER_TEMP\jfk.wav" -Expect 'fellow Americans' -Screenshot "$env:RUNNER_TEMP\preview.png"
+
+      - name: Upload the screenshot of the live preview
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-screenshot
+          path: ${{ runner.temp }}/preview.png
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Build the installer
         run: |

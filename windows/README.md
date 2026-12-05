@@ -82,7 +82,9 @@ The pickers follow your Windows light or dark mode (Settings › Personalization
 
 **Mouse Shortcut…** works the same way: click a side button (or the middle button) to dictate with it, alongside the keyboard shortcut. Presswrite swallows that button, so the side button no longer goes Back in your browser. A left or right click needs a modifier, like Ctrl+click. **Turn Off** removes the mouse shortcut. Windows itself knows only two side buttons; mice with more buttons, and mouse software like Logitech Options+, send a key for them instead (often Browser Back or an F-key). The picker records that key, and it works the same way.
 
-A dictation can run for up to 3 minutes. Long dictations are cut at natural pauses, and each section is transcribed in the background while you talk, so text arrives soon after you let go. Decoded alone, a section ends with a period and the next starts with a capital, even if you only paused mid-sentence. So Parakeet keeps the first 20 seconds in one piece (Whisper cuts after 10), and decodes the last 4 seconds before each cut again with the next section, joining the two at a pause where both decodes had context.
+A dictation can run for up to 3 minutes. Long dictations are cut at natural pauses, and each section is transcribed in the background while you talk, so text arrives soon after you let go: whatever is left undecoded when you let go is what you wait for. Parakeet cuts at the first pause after 8 seconds (Whisper after 10). Decoded alone, a section would end with a period and the next would start with a capital, even if you only paused mid-sentence, so Parakeet decodes the last 4 seconds before each cut again with the next section and joins the two at a pause where both decodes had context.
+
+While you talk, the overlay shows your words so far. Each time you pause for a moment, what you've said since the last cut is decoded and the pill grows into a panel with your latest words. If you then let go without saying more, that decode is the last section, so the text lands almost at once (the log says `preview reused`). Set `live_preview = false` to keep just the pill.
 
 The tray icon is cyan when ready, red while listening, amber while transcribing or loading, and grey if the model couldn't load. Windows 11 may tuck a new icon under the **^** arrow next to the clock. Drag it onto the taskbar to keep it in view. Right-click it for:
 
@@ -112,8 +114,11 @@ The `app` folder holds everything Presswrite needs, so you can move it anywhere.
 | `use_gpu` | `true` | Whisper only. Set `false` to force the CPU. |
 | `beam_size` | `5` | Whisper only. `1` is fastest. Higher values can fix a word or two. |
 | `vocabulary` | your work terms | `heard -> correct` fixes a recurring mistake. With Whisper, plain terms also help spelling. |
+| `live_preview` | `true` | Shows your words in the overlay while you talk, and reuses that work when you let go after a pause |
+| `insert` | `"paste"` | `"type"` types the text instead of pasting it, and never touches your clipboard. Remote desktops, terminals and dictations over 1,000 characters are still pasted. |
 | `restore_clipboard` | `true` | Puts what was on your clipboard back after pasting: text, images, files |
-| `trailing_space` | `true` | Adds a space so the next dictation doesn't run into this one |
+| `smart_spacing` | `true` | Fits each dictation to the text around your cursor (see below) |
+| `trailing_space` | `true` | Adds a space so the next dictation doesn't run into this one, where the text after the cursor isn't known |
 
 ### Models
 
@@ -127,12 +132,20 @@ To switch, download the model with `.\scripts\get-model.ps1 <name>` (for example
 
 ## How text gets in
 
-Presswrite puts the text on the clipboard and sends Ctrl+V to the window that was focused when you pressed the shortcut. Dictated text is kept out of clipboard history (Win+V) and cloud clipboard. Whatever was on the clipboard before (text, an image, copied files, formatted text) comes back 0.8 s later, unless something else changed the clipboard in the meantime. Presswrite saves it while you talk, so a big copy doesn't slow down the paste. Old-style bitmap and metafile formats aren't saved; Windows recreates bitmaps from the image data that is.
+Presswrite puts the text on the clipboard and sends Ctrl+V to the window that was focused when you pressed the shortcut. Dictated text is kept out of clipboard history (Win+V) and cloud clipboard. Whatever was on the clipboard before (text, an image, copied files, formatted text) comes back once the app has read the text, unless something else changed the clipboard in the meantime. Presswrite saves it while you talk, so a big copy doesn't slow down the paste. Old-style bitmap and metafile formats aren't saved; Windows recreates bitmaps from the image data that is.
+
+The text goes on the clipboard as a promise (Windows calls it delayed rendering): Windows asks Presswrite for it when an app reads it. So Presswrite knows when the paste happened and puts your clipboard back 0.25 s later, even if a busy app takes a few seconds to get to the Ctrl+V. If something else reads the clipboard first, like a clipboard manager, it waits 0.8 s as it used to; if nothing reads it, 5 s.
+
+With `insert = "type"`, the text is typed as keystrokes instead, and your clipboard is never touched. Typing goes through remote desktops and terminals unreliably (letters dropped, or each line run as a command), so those, and dictations over 1,000 characters, are pasted as usual.
+
+With `smart_spacing` on, Presswrite reads a few characters on each side of your cursor while you talk, through UI Automation, the interface screen readers use. Each dictation then gets a space before it when it would run into the previous word, a lowercase first word when you're continuing a sentence ("…and then we ship"), and no period when more of the sentence follows the cursor. Names and "I" keep their capitals. Notepad, Word, browsers and most Electron apps share their text this way; where an app doesn't, the dictation goes in as before. The same check recognizes password boxes in web pages.
 
 Sometimes the text is copied instead of pasted. The overlay tells you which case you hit:
 
 - **Window changed**: you switched to another window while it was transcribing. Clicking elsewhere in the same window is fine; the text goes where your cursor is.
 - **Password field · nothing inserted**: Presswrite won't put dictation into a password box.
+
+**Typed** instead of **Inserted** means `insert = "type"` typed the text.
 
 Windows keeps normal apps from seeing keys typed into an app running as administrator. While one is in front, the shortcut goes to that app and Presswrite doesn't hear it. To dictate into admin apps, run Presswrite as administrator too.
 
@@ -159,9 +172,10 @@ Open the log from the tray menu first. It records each step with timings, which 
 .\app\presswrite-transcribe.exe sample.wav --model app\models\ggml-large-v3-turbo-q8_0.bin --cpu --beam 1
 .\app\presswrite-transcribe.exe sample.wav --model app\models\ggml-large-v3-turbo-q8_0.bin --full-window
 .\app\presswrite-transcribe.exe sample.wav --realtime     # feeds audio at speaking pace, like the app
+.\app\presswrite-transcribe.exe sample.wav --realtime --pause 1.5   # then 1.5 s of silence before letting go
 ```
 
-It prints the text, then a line like `11.0 s of audio · 1/1 sections ready on release · 0.42 s from release to text`.
+It prints the text, then a line like `11.0 s of audio · 1/1 sections ready on release · 0.42 s from release to text`, ending in `· preview reused` when the live preview had already decoded the last section. Preview text goes to stderr as `preview:` lines; `--no-preview` turns it off.
 
 Whisper always encodes a 30-second window, so a 3-second phrase would cost as much as 30 seconds of audio (Parakeet doesn't have this problem). Like the Mac app, Presswrite encodes only the phrase plus 4 seconds of padding, which is about four times faster for short dictations. A shortened window occasionally makes Whisper say a sentence twice. When that happens, Presswrite decodes that phrase again with the full window.
 
@@ -174,17 +188,19 @@ Whisper always encodes a 30-second window, so a 3-second phrase would cost as mu
 | `src/gesture.rs` | Hold, tap, double-tap | `DictationGesture.swift` |
 | `src/vocabulary.rs` | `heard -> correct` fixes, and spelling hints for Whisper | `WorkVocabulary.swift` |
 | `src/cleanup.rs` | Removes fillers, fixes repeats and corrections | `Cleanup.swift` |
+| `src/text.rs` | Fits a dictation to the text around the cursor; trims the preview | |
 | `src/resample.rs` | Microphone rate to 16 kHz | AVAudioConverter |
 | `src/config.rs`, `src/shortcut.rs` | Settings file and shortcut parsing | Settings window |
 | `src/win/hook.rs` | Global shortcut through a low-level keyboard hook | `HotKey.swift` |
 | `src/win/audio.rs` | Microphone through WASAPI (`cpal`) | `MicrophoneCapture.swift` |
-| `src/win/insert.rs` | Clipboard and Ctrl+V into the focused app | `Insertion.swift` |
+| `src/win/insert.rs` | Clipboard and Ctrl+V (or typing) into the focused app, and putting the clipboard back | `Insertion.swift` |
+| `src/win/caret.rs` | Reads the text around the cursor through UI Automation | |
 | `src/win/overlay.rs`, `src/win/tray.rs` | The floating status pill and tray icon | `Indicator.swift` |
 | `src/win/app.rs` | Ties it together on the UI thread | `App.swift` |
 
 Everything outside `src/win` is plain Rust with tests. On any OS, `cargo test --lib` runs them and `cargo run --release --bin presswrite-transcribe -- file.wav` transcribes.
 
-`scripts\e2e-test.ps1` tests the whole app on a Windows desktop. It presses the shortcut with simulated keys, plays a WAV file instead of the microphone (the `PRESSWRITE_TEST_AUDIO` setting), and checks the words land in a text box. It covers hold-to-talk, clipboard restore, a quick tap, Escape, double-tap, and the side mouse button with an image on the clipboard. It uses its own settings folder, so quit Presswrite before running it, and keep your hands off the keyboard and mouse:
+`scripts\e2e-test.ps1` tests the whole app on a Windows desktop. It presses the shortcut with simulated keys, plays a WAV file instead of the microphone (the `PRESSWRITE_TEST_AUDIO` setting), and checks the words land in a text box. It covers hold-to-talk, clipboard restore, a quick tap, Escape, double-tap, the side mouse button with an image on the clipboard, and typing mode leaving the clipboard alone. `-Screenshot preview.png` saves a picture of the screen while the live preview shows. It uses its own settings folder, so quit Presswrite before running it, and keep your hands off the keyboard and mouse:
 
 ```powershell
 .\scripts\e2e-test.ps1 -Wav sample.wav -Expect 'a phrase you said'

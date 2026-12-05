@@ -3,7 +3,7 @@
 //! Short dictations stay in one piece. Once a take passes ten seconds, it is
 //! cut in the middle of a sustained pause so earlier sections can be
 //! recognized while you are still talking. No section grows past 18 seconds.
-//! Those are Whisper's limits; Parakeet uses longer ones (see `new`).
+//! Those are Whisper's limits; Parakeet uses its own (see `Transcriber::segmenter`).
 
 pub const SAMPLE_RATE: usize = 16_000;
 const FRAME: usize = 320; // 20 ms
@@ -88,6 +88,16 @@ impl PauseSegmenter {
     pub fn finish(&mut self) -> Vec<f32> {
         let all = self.pending.len();
         self.take(all)
+    }
+
+    /// The audio since the last cut: what `finish` would return now.
+    pub fn pending(&self) -> &[f32] {
+        &self.pending
+    }
+
+    /// How long it has been quiet at the end of the pending audio.
+    pub fn quiet_seconds(&self) -> f32 {
+        (self.quiet_frames * FRAME) as f32 / SAMPLE_RATE as f32
     }
 
     fn quietest_recent_point(&self) -> usize {
@@ -204,6 +214,18 @@ mod tests {
         let mut s = PauseSegmenter::new(20, 30);
         assert!(s.append(&recording).is_empty());
         assert_eq!(s.finish(), recording);
+    }
+
+    #[test]
+    fn measures_the_pause_at_the_end() {
+        let mut s = PauseSegmenter::new(8, 30);
+        s.append(&vec![0.08f32; 2 * RATE]);
+        assert_eq!(s.quiet_seconds(), 0.0);
+        s.append(&vec![0.0f32; RATE / 2]);
+        assert!((s.quiet_seconds() - 0.5).abs() < 0.03);
+        assert_eq!(s.pending().len(), 2 * RATE + RATE / 2);
+        s.append(&vec![0.08f32; RATE / 10]);
+        assert_eq!(s.quiet_seconds(), 0.0);
     }
 
     #[test]

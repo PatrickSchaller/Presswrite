@@ -2,6 +2,7 @@
 //! press → listen → release → transcribe → insert, with Escape to cancel.
 
 use super::audio::{self, Level, Microphone};
+use super::caret::{self, Reading};
 use super::hook::Record;
 use super::insert::{self, Target};
 use super::overlay::Overlay;
@@ -31,8 +32,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW,
     KillTimer, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassW,
     RegisterWindowMessageW, SetTimer, TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
-    WM_ENDSESSION, WM_LBUTTONUP, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
-    WS_OVERLAPPED,
+    WM_ENDSESSION, WM_LBUTTONUP, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_RENDERALLFORMATS,
+    WM_RENDERFORMAT, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 
 const WM_TRAY: u32 = WM_APP + 2;
@@ -72,6 +73,8 @@ struct Take {
     released: Option<Instant>,
     /// The clipboard from when you pressed the shortcut, to put back.
     clipboard: insert::Saved,
+    /// The text around the cursor, read while you talk.
+    field: Reading,
 }
 
 enum Model {
@@ -258,6 +261,8 @@ pub fn run() {
             app.end_take(true);
         }
     });
+    // A clipboard waiting to be put back would be lost with the promised text.
+    insert::settle();
     log("Presswrite quit");
 }
 
@@ -283,6 +288,11 @@ unsafe extern "system" fn procedure(
                     app.press(Source::Keyboard, time);
                 }
             });
+        }
+        // An app is reading a dictation from the clipboard (see `insert::promise`).
+        WM_RENDERFORMAT => insert::render(wparam as u32),
+        WM_RENDERALLFORMATS => {
+            insert::settle();
         }
         WM_TRAY => {
             let event = (lparam as u32) & 0xFFFF;
@@ -417,6 +427,15 @@ impl App {
                 self.refresh_tray();
                 return Some(model_help(&error, &self.config));
             }
+            AppEvent::Engine(engine::Event::Partial { id, text }) => {
+                if self
+                    .take
+                    .as_ref()
+                    .is_some_and(|t| t.id == id && t.phase != Phase::Inserting)
+                {
+                    self.overlay.preview(&text);
+                }
+            }
             AppEvent::Engine(engine::Event::Finished { id, result }) => {
                 self.transcribed(id, result)
             }
@@ -443,8 +462,8 @@ impl App {
                     self.last_result =
                         Some(format!("{message} · {elapsed:.1} s after you stopped"));
                     self.end_take(false);
-                    self.overlay
-                        .flash(&message, if message == "Inserted" { 900 } else { 3500 });
+                    let done = message == "Inserted" || message == "Typed";
+                    self.overlay.flash(&message, if done { 900 } else { 3500 });
                 }
             }
         }
@@ -518,6 +537,7 @@ impl App {
         let target = Target::current();
         self.level.store(0, Ordering::Relaxed);
         let clipboard = insert::save_clipboard(self.config.restore_clipboard);
+        let field = caret::start(self.config.smart_spacing);
         match audio::start(
             id,
             &self.engine,
@@ -525,6 +545,7 @@ impl App {
             self.vocabulary.clone(),
             cancel.clone(),
             self.level.clone(),
+            self.config.live_preview,
         ) {
             Ok(microphone) => {
                 log(&format!(
@@ -540,6 +561,7 @@ impl App {
                     phase: Phase::Listening,
                     released: None,
                     clipboard,
+                    field,
                 });
                 hook::arm_cancel(true);
                 unsafe { SetTimer(self.window, TIMER_LIMIT, (MAX_SECONDS * 1000) as u32, None) };
@@ -584,12 +606,17 @@ impl App {
         };
         match &result {
             Ok(t) => log(&format!(
-                "Transcribed {:.1} s of audio · {}/{} sections ready on release · {:.2} s from release to text · {} characters",
+                "Transcribed {:.1} s of audio · {}/{} sections ready on release · {:.2} s from release to text · {} characters{}",
                 t.audio_seconds,
                 t.ready_on_release,
                 t.sections,
                 t.release_to_text.as_secs_f64(),
-                t.text.chars().count()
+                t.text.chars().count(),
+                if t.reused_preview {
+                    " · preview reused"
+                } else {
+                    ""
+                }
             )),
             Err(error) => log(&format!("Transcription failed: {error}")),
         }
@@ -601,11 +628,17 @@ impl App {
             Ok(transcript) => {
                 take.phase = Phase::Inserting;
                 hook::arm_cancel(false);
-                let mut text = transcript.text.clone();
-                if self.config.trailing_space {
-                    text.push(' ');
-                }
-                insert::deliver(id, text, take.target, take.clipboard.clone());
+                insert::deliver(
+                    id,
+                    transcript.text.clone(),
+                    take.target,
+                    take.clipboard.clone(),
+                    take.field.clone(),
+                    insert::Options {
+                        types: self.config.types(),
+                        trailing_space: self.config.trailing_space,
+                    },
+                );
                 self.last_text = Some(transcript.text);
             }
             Err(error) => {
@@ -753,6 +786,7 @@ impl App {
             }
             QUIT => {
                 self.end_take(true);
+                insert::settle();
                 unsafe { PostQuitMessage(0) };
             }
             _ => {}

@@ -1,9 +1,12 @@
 //! Runs a WAV file through the same speech engine as the app.
 //!
-//!   presswrite-transcribe recording.wav [--model PATH] [--cpu] [--beam N] [--full-window] [--no-vad] [--raw] [--realtime]
+//!   presswrite-transcribe recording.wav [--model PATH] [--cpu] [--beam N] [--full-window] [--no-vad] [--raw] [--realtime] [--pause SECONDS] [--no-preview]
 //!
 //! `--realtime` feeds the audio at speaking pace, like the microphone, and
 //! reports how many sections were already decoded when "you let go".
+//! `--pause` adds that much silence before letting go, as when you finish a
+//! sentence and then release the shortcut. The live preview's text goes to
+//! stderr; `--no-preview` turns it off.
 //! `--full-window` turns off Whisper's shortened window for short phrases, and
 //! `--no-vad` turns off Silero voice detection, to compare.
 //! Whisper's own log, including whether it found the GPU, goes to stderr.
@@ -29,7 +32,8 @@ fn run() -> Result<(), String> {
     let mut wav: Option<PathBuf> = None;
     let mut model: Option<PathBuf> = None;
     let (mut use_gpu, mut beam_size, mut raw, mut realtime) = (true, 5, false, false);
-    let (mut full_window, mut vad) = (false, true);
+    let (mut full_window, mut vad, mut preview) = (false, true, true);
+    let mut pause = 0.0f64;
     let mut vocabulary = DEFAULTS.to_string();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -46,9 +50,16 @@ fn run() -> Result<(), String> {
             "--realtime" => realtime = true,
             "--full-window" => full_window = true,
             "--no-vad" => vad = false,
+            "--no-preview" => preview = false,
+            "--pause" => {
+                pause = args
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .ok_or("--pause needs a number of seconds")?
+            }
             "-h" | "--help" => {
                 println!(
-                    "presswrite-transcribe <file.wav> [--model PATH] [--cpu] [--beam N] [--full-window] [--no-vad] [--vocabulary TEXT] [--raw] [--realtime]"
+                    "presswrite-transcribe <file.wav> [--model PATH] [--cpu] [--beam N] [--full-window] [--no-vad] [--vocabulary TEXT] [--raw] [--realtime] [--pause SECONDS] [--no-preview]"
                 );
                 return Ok(());
             }
@@ -82,7 +93,7 @@ fn run() -> Result<(), String> {
             eprintln!("Model ready in {seconds:.2} s · {summary}")
         }
         Event::LoadFailed(error) => return Err(error),
-        Event::Finished { .. } => unreachable!(),
+        _ => unreachable!(),
     }
 
     engine.begin(
@@ -90,8 +101,11 @@ fn run() -> Result<(), String> {
         rate,
         Arc::new(Vocabulary::new(&vocabulary)),
         Arc::new(AtomicBool::new(false)),
+        preview,
     );
     let chunk = (rate / 10) as usize; // 100 ms, like a microphone buffer
+    let mut samples = samples;
+    samples.resize(samples.len() + (pause * rate as f64) as usize, 0.0);
     let started = Instant::now();
     for (index, piece) in samples.chunks(chunk).enumerate() {
         if realtime {
@@ -101,10 +115,13 @@ fn run() -> Result<(), String> {
         engine.audio(1, piece.to_vec());
     }
     engine.finish(1, Instant::now());
-    let Event::Finished { result, .. } = received.recv().map_err(|e| e.to_string())? else {
-        return Err("Unexpected engine event".into());
+    let transcript = loop {
+        match received.recv().map_err(|e| e.to_string())? {
+            Event::Partial { text, .. } => eprintln!("preview: {text}"),
+            Event::Finished { result, .. } => break result?,
+            _ => return Err("Unexpected engine event".into()),
+        }
     };
-    let transcript = result?;
     println!(
         "{}",
         if raw {
@@ -114,11 +131,16 @@ fn run() -> Result<(), String> {
         }
     );
     eprintln!(
-        "{:.1} s of audio · {}/{} sections ready on release · {:.2} s from release to text",
+        "{:.1} s of audio · {}/{} sections ready on release · {:.2} s from release to text{}",
         transcript.audio_seconds,
         transcript.ready_on_release,
         transcript.sections,
-        transcript.release_to_text.as_secs_f64()
+        transcript.release_to_text.as_secs_f64(),
+        if transcript.reused_preview {
+            " · preview reused"
+        } else {
+            ""
+        }
     );
     Ok(())
 }

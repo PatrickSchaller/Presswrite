@@ -11,4 +11,5 @@ pub mod gesture;
 pub mod resample;
 pub mod segmenter;
 pub mod shortcut;
+pub mod text;
 pub mod vocabulary;

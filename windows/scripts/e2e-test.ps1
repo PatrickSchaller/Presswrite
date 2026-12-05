@@ -6,8 +6,9 @@ land in a text box.
 
 .DESCRIPTION
 Covers hold-to-talk, the clipboard being restored, a quick tap being thrown
-away, Escape cancelling, double-tap hands-free mode, and holding a side mouse
-button with an image on the clipboard.
+away, Escape cancelling, double-tap hands-free mode, holding a side mouse
+button with an image on the clipboard, and typing instead of pasting
+(insert = "type"), which must leave the clipboard alone.
 
 Presswrite runs with its own settings and log in a temporary folder, so yours
 aren't touched. Quit Presswrite first if it's running. Don't use the keyboard
@@ -24,7 +25,9 @@ param(
     [switch] $Gpu,
     [string] $Exe,
     # How long to hold the shortcut. Make it a little longer than the WAV.
-    [double] $HoldSeconds = 12
+    [double] $HoldSeconds = 12,
+    # Saves a picture of the screen here while the live preview is showing.
+    [string] $Screenshot
 )
 
 $ErrorActionPreference = 'Stop'
@@ -40,9 +43,12 @@ New-Item -ItemType Directory -Force (Join-Path $work 'Presswrite') | Out-Null
 $log = Join-Path $work 'Presswrite\presswrite.log'
 $output = Join-Path $work 'textbox.txt'
 $useGpu = if ($Gpu) { 'true' } else { 'false' }
-# A TOML literal string ('...') keeps the backslashes in a Windows path.
-[IO.File]::WriteAllText((Join-Path $work 'Presswrite\config.toml'),
-    "shortcut = `"Ctrl+Shift+Space`"`nmouse_shortcut = `"Mouse4`"`nmodel = '$Model'`nuse_gpu = $useGpu`n")
+function Write-Config([string] $insert) {
+    # A TOML literal string ('...') keeps the backslashes in a Windows path.
+    [IO.File]::WriteAllText((Join-Path $work 'Presswrite\config.toml'),
+        "shortcut = `"Ctrl+Shift+Space`"`nmouse_shortcut = `"Mouse4`"`nmodel = '$Model'`nuse_gpu = $useGpu`ninsert = `"$insert`"`n")
+}
+Write-Config 'paste'
 
 # The text box runs in its own process, like any app you'd dictate into.
 # It saves its text to a file a few times a second so this script can read it.
@@ -121,6 +127,26 @@ function Last-Delivery {
     (Select-String -LiteralPath $log -SimpleMatch 'after release' | Select-Object -Last 1).Line
 }
 function Step([string] $name) { Write-Host "-- $name" }
+function Start-Presswrite {
+    $saved = $env:APPDATA
+    $env:APPDATA = $work
+    $env:PRESSWRITE_TEST_AUDIO = $Wav
+    try { Start-Process $Exe -PassThru } finally {
+        $env:APPDATA = $saved
+        Remove-Item Env:\PRESSWRITE_TEST_AUDIO
+    }
+}
+function Save-Screen([string] $path) {
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $image = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+    $graphics = [System.Drawing.Graphics]::FromImage($image)
+    $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+    $image.Save($path)
+    $graphics.Dispose()
+    $image.Dispose()
+    Write-Host "Saved the screen to $path"
+}
 # The Windows Forms clipboard needs a single-threaded apartment, so it runs in a child process.
 function Invoke-Sta([string] $command) {
     & (Get-Process -Id $PID).Path -NoProfile -STA -Command "Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $command"
@@ -140,13 +166,7 @@ try {
     Wait-Until { $form.Refresh(); $form.MainWindowHandle -ne [IntPtr]::Zero } 30 'the text box'
 
     Step 'Start Presswrite and load the model'
-    $saved = $env:APPDATA
-    $env:APPDATA = $work
-    $env:PRESSWRITE_TEST_AUDIO = $Wav
-    try { $app = Start-Process $Exe -PassThru } finally {
-        $env:APPDATA = $saved
-        Remove-Item Env:\PRESSWRITE_TEST_AUDIO
-    }
+    $app = Start-Presswrite
     Wait-Until { (Log-Count 'Speech model ready') -gt 0 } 180 'the speech model'
 
     Step 'Hold to talk'
@@ -188,6 +208,11 @@ try {
     Key $SPACE; Start-Sleep -Milliseconds 80; Key $SPACE -Up
     Key $SHIFT -Up; Key $CTRL -Up
     Start-Sleep -Seconds $HoldSeconds
+    # The WAV has ended. Once the pause's decode is done, the preview shows the words.
+    if ($Screenshot) {
+        Start-Sleep -Seconds 4
+        Save-Screen $Screenshot
+    }
     Press-Shortcut
     Start-Sleep -Milliseconds 80
     Release-Shortcut
@@ -207,6 +232,23 @@ try {
     Start-Sleep -Milliseconds 1500
     $restored = Invoke-Sta '[System.Windows.Forms.Clipboard]::ContainsImage()'
     if ("$restored".Trim() -ne 'True') { throw "The image on the clipboard wasn't restored" }
+
+    Step 'Type instead of paste, leaving the clipboard alone'
+    Stop-Process -Id $app.Id -Force
+    $app.WaitForExit()
+    Write-Config 'type'
+    Set-Clipboard -Value 'clipboard before typing'
+    $app = Start-Presswrite
+    Wait-Until { (Log-Count 'Speech model ready') -ge 2 } 180 'the speech model to load again'
+    Focus-TextBox
+    Press-Shortcut
+    Start-Sleep -Seconds $HoldSeconds
+    Release-Shortcut
+    Wait-Until { (Log-Count 'after release') -ge 4 } 120 'the typed dictation'
+    if ((Last-Delivery) -notmatch 'Typed') { throw "Not typed: $(Last-Delivery)" }
+    Wait-Until { (Box-Count) -ge 4 } 10 "'$Expect' four times in the text box"
+    $clipboard = Get-Clipboard -Raw
+    if ($clipboard -ne 'clipboard before typing') { throw "Typing changed the clipboard. It holds: $clipboard" }
 
     Write-Host ''
     Write-Host 'PASSED. The text box holds:'

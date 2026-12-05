@@ -93,6 +93,12 @@ pub enum Event {
         summary: String,
     },
     LoadFailed(String),
+    /// The words so far, while you talk: sections already decoded, and the
+    /// rest up to your latest pause. For the overlay.
+    Partial {
+        id: u64,
+        text: String,
+    },
     Finished {
         id: u64,
         result: Result<Transcript, String>,
@@ -109,6 +115,9 @@ pub struct Transcript {
     pub ready_on_release: usize,
     pub audio_seconds: f64,
     pub release_to_text: Duration,
+    /// The last section had already been decoded for the preview during a
+    /// pause before you let go, so nothing was left to decode.
+    pub reused_preview: bool,
 }
 
 enum Command {
@@ -118,6 +127,7 @@ enum Command {
         input_rate: u32,
         vocabulary: Arc<Vocabulary>,
         cancel: Arc<AtomicBool>,
+        preview: bool,
     },
     Audio {
         id: u64,
@@ -149,18 +159,22 @@ impl Engine {
         let _ = self.commands.send(Command::Load(settings));
     }
 
+    /// Starts a take. With `preview`, `Event::Partial` reports the words so
+    /// far while you talk.
     pub fn begin(
         &self,
         id: u64,
         input_rate: u32,
         vocabulary: Arc<Vocabulary>,
         cancel: Arc<AtomicBool>,
+        preview: bool,
     ) {
         let _ = self.commands.send(Command::Begin {
             id,
             input_rate,
             vocabulary,
             cancel,
+            preview,
         });
     }
 
@@ -192,7 +206,79 @@ struct Take {
     /// When each section with speech was decoded, for the log.
     ready: Vec<Instant>,
     failure: Option<String>,
+    /// Report the words so far with `Event::Partial`.
+    previews: bool,
+    /// The audio since the last cut, decoded during a pause for the preview.
+    /// If you let go without saying more, it's the last section, already done.
+    preview: Option<Preview>,
+    /// The current pause already has its preview.
+    previewed_pause: bool,
+    /// The last section with words came from the preview.
+    reused: bool,
 }
+
+struct Preview {
+    prepared: Prepared,
+    result: Recognized,
+}
+
+impl Take {
+    /// The text so far, including the preview, with vocabulary fixes and cleanup.
+    fn text(&self) -> String {
+        let (mut texts, mut words) = (self.texts.clone(), self.words.clone());
+        if let Some(preview) = &self.preview {
+            let overlap = self.overlap.len();
+            add(&mut texts, &mut words, preview.result.clone(), self.decoded, overlap);
+        }
+        cleanup::light(&self.vocabulary.apply(&raw_text(&texts, &words)))
+    }
+}
+
+/// Whisper's sections, or Parakeet's words, as one string.
+fn raw_text(texts: &[String], words: &[Word]) -> String {
+    texts
+        .iter()
+        .map(String::as_str)
+        .chain(words.iter().map(|word| word.text.as_str()))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Adds a section's text or words. The section starts `start` samples into
+/// the take, and `overlap` samples of the previous one were decoded with it.
+/// Returns false if it held nothing.
+fn add(
+    texts: &mut Vec<String>,
+    words: &mut Vec<Word>,
+    recognized: Recognized,
+    start: usize,
+    overlap: usize,
+) -> bool {
+    match recognized {
+        Recognized::Text(text) if !text.is_empty() => {
+            texts.push(text);
+            true
+        }
+        Recognized::Words(new) if !new.is_empty() => {
+            let seconds = |samples: usize| samples as f32 / SAMPLE_RATE as f32;
+            let (from, to) = (seconds(start - overlap), seconds(start));
+            let new = new.into_iter().map(|word| Word {
+                start: word.start + from,
+                ..word
+            });
+            join(words, new, from, to);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// How long you pause before the preview catches up with you. If you let go
+/// without saying more, the preview's decode is the last section.
+const PREVIEW_PAUSE: f32 = 0.5;
+/// The longest stretch decoded for a preview, so one can't hold up your
+/// release for long.
+const PREVIEW_LIMIT: usize = SAMPLE_RATE * 15;
 
 /// Seconds of the previous section that Parakeet decodes again with the next
 /// one. Decoded alone, a section ends with a period and the next starts with
@@ -208,6 +294,7 @@ pub struct Word {
 }
 
 /// What a recognizer returns for a section.
+#[derive(Clone)]
 pub enum Recognized {
     /// Whisper's text.
     Text(String),
@@ -245,6 +332,7 @@ fn run(receiver: Receiver<Command>, events: impl Fn(Event)) {
                 input_rate,
                 vocabulary,
                 cancel,
+                preview,
             } => {
                 take = Some(Take {
                     id,
@@ -261,6 +349,10 @@ fn run(receiver: Receiver<Command>, events: impl Fn(Event)) {
                     words: Vec::new(),
                     ready: Vec::new(),
                     failure: None,
+                    previews: preview,
+                    preview: None,
+                    previewed_pause: false,
+                    reused: false,
                 });
             }
             Command::Audio { id, samples } => {
@@ -272,7 +364,18 @@ fn run(receiver: Receiver<Command>, events: impl Fn(Event)) {
                 }
                 converted.clear();
                 current.resampler.process(&samples, &mut converted);
-                accept(current, &converted, transcriber.as_mut(), &load_error);
+                let mut changed = accept(current, &converted, transcriber.as_mut(), &load_error);
+                if current.previews
+                    && let Some(transcriber) = transcriber.as_mut()
+                {
+                    changed |= preview(current, transcriber);
+                }
+                if changed && current.previews {
+                    events(Event::Partial {
+                        id,
+                        text: current.text(),
+                    });
+                }
             }
             Command::Finish { id, released } => {
                 if take.as_ref().map(|t| t.id) != Some(id) {
@@ -295,13 +398,7 @@ fn run(receiver: Receiver<Command>, events: impl Fn(Event)) {
                 let result = match current.failure {
                     Some(error) => Err(error),
                     None => {
-                        let raw = current
-                            .texts
-                            .iter()
-                            .map(String::as_str)
-                            .chain(current.words.iter().map(|word| word.text.as_str()))
-                            .collect::<Vec<_>>()
-                            .join(" ");
+                        let raw = raw_text(&current.texts, &current.words);
                         let text = cleanup::light(&current.vocabulary.apply(&raw));
                         Ok(Transcript {
                             raw,
@@ -314,6 +411,7 @@ fn run(receiver: Receiver<Command>, events: impl Fn(Event)) {
                                 .count(),
                             audio_seconds: current.accepted as f64 / SAMPLE_RATE as f64,
                             release_to_text: released.elapsed(),
+                            reused_preview: current.reused,
                         })
                     }
                 };
@@ -323,27 +421,41 @@ fn run(receiver: Receiver<Command>, events: impl Fn(Event)) {
     }
 }
 
+/// Takes new audio and decodes any sections it completes. Returns true if
+/// that added words.
 fn accept(
     take: &mut Take,
     samples: &[f32],
     transcriber: Option<&mut Transcriber>,
     load_error: &str,
-) {
+) -> bool {
     let remaining = (MAX_SECONDS * SAMPLE_RATE).saturating_sub(take.accepted);
     let samples = &samples[..samples.len().min(remaining)];
     take.accepted += samples.len();
     let sections = take.segmenter.append(samples);
     let mut transcriber = transcriber;
+    let before = take.ready.len();
     for section in sections {
         decode(take, &section, transcriber.as_deref_mut(), load_error);
     }
+    take.ready.len() > before
 }
 
-fn decode(take: &mut Take, audio: &[f32], transcriber: Option<&mut Transcriber>, load_error: &str) {
+/// Recognizes a section and adds its words to the take, reusing the
+/// preview's decode when you said nothing more after it.
+fn decode(
+    take: &mut Take,
+    audio: &[f32],
+    transcriber: Option<&mut Transcriber>,
+    load_error: &str,
+) {
     let start = take.decoded;
     take.decoded += audio.len();
     let tail = audio[audio.len().saturating_sub(OVERLAP)..].to_vec();
     let overlap = std::mem::replace(&mut take.overlap, tail);
+    // A preview covers the audio since the last cut; after this one it's stale.
+    let preview = take.preview.take();
+    take.previewed_pause = false;
     if take.failure.is_some()
         || take.cancel.load(Ordering::Relaxed)
         || !segmenter::has_speech(audio)
@@ -354,24 +466,63 @@ fn decode(take: &mut Take, audio: &[f32], transcriber: Option<&mut Transcriber>,
         take.failure = Some(load_error.to_string());
         return;
     };
-    match transcriber.transcribe(&overlap, audio, &take.vocabulary.prompt, &take.cancel) {
-        Ok(Recognized::Text(text)) if !text.is_empty() => {
-            take.texts.push(text);
-            take.ready.push(Instant::now());
+    let mut reused = false;
+    let recognized = match transcriber.prepare(&overlap, audio) {
+        Ok(None) => return,
+        Ok(Some(prepared)) => match preview {
+            Some(preview) if prepared.same_speech(&preview.prepared) => {
+                reused = true;
+                Ok(preview.result)
+            }
+            _ => transcriber.recognize(&prepared, &take.vocabulary.prompt, &take.cancel),
+        },
+        Err(error) => Err(error),
+    };
+    match recognized {
+        Ok(recognized) => {
+            if add(
+                &mut take.texts,
+                &mut take.words,
+                recognized,
+                start,
+                overlap.len(),
+            ) {
+                take.ready.push(Instant::now());
+                take.reused = reused;
+            }
         }
-        Ok(Recognized::Words(words)) if !words.is_empty() => {
-            let seconds = |samples: usize| samples as f32 / SAMPLE_RATE as f32;
-            let (from, to) = (seconds(start - overlap.len()), seconds(start));
-            let words = words.into_iter().map(|word| Word {
-                start: word.start + from,
-                ..word
-            });
-            join(&mut take.words, words, from, to);
-            take.ready.push(Instant::now());
-        }
-        Ok(_) => {}
         Err(error) => take.failure = Some(error),
     }
+}
+
+/// Once per pause, decodes the audio since the last cut for the preview.
+/// Returns true if there's a new preview.
+fn preview(take: &mut Take, transcriber: &mut Transcriber) -> bool {
+    if take.segmenter.quiet_seconds() < PREVIEW_PAUSE {
+        take.previewed_pause = false;
+        return false;
+    }
+    if take.previewed_pause
+        || !transcriber.previews()
+        || take.failure.is_some()
+        || take.cancel.load(Ordering::Relaxed)
+    {
+        return false;
+    }
+    take.previewed_pause = true;
+    let pending = take.segmenter.pending();
+    if pending.len() > PREVIEW_LIMIT || !segmenter::has_speech(pending) {
+        return false;
+    }
+    let Ok(Some(prepared)) = transcriber.prepare(&take.overlap, pending) else {
+        return false;
+    };
+    let Ok(result) = transcriber.recognize(&prepared, &take.vocabulary.prompt, &take.cancel)
+    else {
+        return false;
+    };
+    take.preview = Some(Preview { prepared, result });
+    true
 }
 
 /// Adds a section's words to the take's. `new` was decoded from `from` on,
@@ -485,64 +636,116 @@ impl Transcriber {
     }
 
     /// How to cut a long dictation into sections decoded while you talk.
-    /// Each cut is a place where the model ends a sentence and starts the
-    /// next with a capital, even if you only paused mid-sentence. Parakeet is
-    /// fast enough to decode 20 seconds at once when you let go, so it keeps
-    /// a dictation whole for longer and gets the punctuation right.
+    /// Whatever hasn't been decoded when you let go is what you wait for, so
+    /// shorter sections mean faster text. Parakeet decodes each section with
+    /// the end of the previous one and joins them at a pause (see `join`), so
+    /// a cut mid-sentence doesn't add a period. After 8 seconds it cuts at the
+    /// next pause, which leaves about a second of decoding after a long take.
     fn segmenter(&self) -> PauseSegmenter {
         match self.recognizer {
             Recognizer::Whisper(_) => PauseSegmenter::default(),
-            Recognizer::Parakeet(_) => PauseSegmenter::new(20, 30),
+            Recognizer::Parakeet(_) => PauseSegmenter::new(8, 30),
         }
     }
 
-    /// Recognizes a section. `overlap` is the end of the previous section:
-    /// Parakeet decodes it again so the two can be joined, and its words are
-    /// timed from the start of `overlap`. Whisper ignores it.
-    pub fn transcribe(
+    /// Whether decoding the audio so far at each pause is cheap enough for a
+    /// preview. Whisper on a CPU takes seconds, which would hold up your release.
+    fn previews(&self) -> bool {
+        matches!(self.recognizer, Recognizer::Parakeet(_))
+    }
+
+    /// What the recognizer is given for a section, or None if it has no
+    /// speech. `overlap` is the end of the previous section: Parakeet decodes
+    /// it again so the two can be joined. Whisper ignores it.
+    pub fn prepare(
         &mut self,
         overlap: &[f32],
         audio: &[f32],
-        vocabulary: &str,
-        cancel: &Arc<AtomicBool>,
-    ) -> Result<Recognized, String> {
-        let nothing = Ok(Recognized::Text(String::new()));
-        if cancel.load(Ordering::Relaxed) {
-            return nothing;
-        }
+    ) -> Result<Option<Prepared>, String> {
         // Only the part with speech, so silence costs nothing and can't be
         // misheard as words. Speech in the overlap belongs to the previous
         // section, so only the new audio counts.
-        let span = match self.vad.as_mut() {
+        let (span, speech) = match self.vad.as_mut() {
             Some(vad) => match speech_span(vad, audio)? {
-                Some(span) => span,
-                None => return nothing,
+                Some((span, speech)) => (span, Some(speech)),
+                None => return Ok(None),
             },
-            None if segmenter::has_speech(audio) => 0..audio.len(),
-            None => return nothing,
+            None if segmenter::has_speech(audio) => (0..audio.len(), None),
+            None => return Ok(None),
         };
+        Ok(Some(match self.recognizer {
+            Recognizer::Whisper(_) => Prepared {
+                samples: audio[span].to_vec(),
+                shift: 0.0,
+                speech,
+            },
+            // Leading silence is trimmed only for a first section.
+            Recognizer::Parakeet(_) if overlap.is_empty() => Prepared {
+                shift: span.start as f32 / SAMPLE_RATE as f32,
+                samples: audio[span].to_vec(),
+                speech,
+            },
+            Recognizer::Parakeet(_) => Prepared {
+                samples: [overlap, &audio[..span.end]].concat(),
+                shift: 0.0,
+                speech,
+            },
+        }))
+    }
+
+    /// Recognizes prepared audio. Parakeet's words are timed from the start
+    /// of the audio given to `prepare`, overlap included.
+    pub fn recognize(
+        &mut self,
+        prepared: &Prepared,
+        vocabulary: &str,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Recognized, String> {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(Recognized::Text(String::new()));
+        }
         match &mut self.recognizer {
             Recognizer::Whisper(whisper) => whisper
-                .transcribe(&audio[span], vocabulary, cancel)
+                .transcribe(&prepared.samples, vocabulary, cancel)
                 .map(Recognized::Text),
-            Recognizer::Parakeet(parakeet) => {
-                // Leading silence is trimmed only for a first section.
-                let (samples, skipped) = if overlap.is_empty() {
-                    (audio[span.clone()].to_vec(), span.start)
-                } else {
-                    ([overlap, &audio[..span.end]].concat(), 0)
-                };
-                let shift = skipped as f32 / SAMPLE_RATE as f32;
-                Ok(Recognized::Words(
-                    parakeet_words(parakeet, &samples)?
-                        .into_iter()
-                        .map(|word| Word {
-                            start: word.start + shift,
-                            ..word
-                        })
-                        .collect(),
-                ))
+            Recognizer::Parakeet(parakeet) => Ok(Recognized::Words(
+                parakeet_words(parakeet, &prepared.samples)?
+                    .into_iter()
+                    .map(|word| Word {
+                        start: word.start + prepared.shift,
+                        ..word
+                    })
+                    .collect(),
+            )),
+        }
+    }
+}
+
+/// A section's audio, ready for the recognizer.
+pub struct Prepared {
+    samples: Vec<f32>,
+    /// Seconds of leading silence trimmed off, added back to word times.
+    shift: f32,
+    /// Where voice detection heard speech, in the audio given to `prepare`,
+    /// without the margin after it. None without voice detection.
+    speech: Option<std::ops::Range<usize>>,
+}
+
+impl Prepared {
+    /// Both hold the same speech, so they decode to the same words: `self`
+    /// is the same audio as `earlier`, with more or less of the silence after
+    /// it. Voice detection gives the same answers for the same audio, so the
+    /// same speech means nobody spoke in the added part. The margin after the
+    /// last word may differ, but it holds no words.
+    fn same_speech(&self, earlier: &Prepared) -> bool {
+        match (&self.speech, &earlier.speech) {
+            (Some(now), Some(then)) => {
+                // A cut partway into the pause ends sooner, a later release
+                // later; either way only silence differs.
+                let shared = self.samples.len().min(earlier.samples.len());
+                now == then && self.samples[..shared] == earlier.samples[..shared]
             }
+            _ => self.samples == earlier.samples,
         }
     }
 }
@@ -569,12 +772,12 @@ fn parakeet_words(parakeet: &mut ParakeetModel, samples: &[f32]) -> Result<Vec<W
         .collect())
 }
 
-/// The stretch of `audio` with speech in it plus a little margin, or None
-/// when Silero hears no speech at all: silence, a fan, a click.
-fn speech_span(
-    vad: &mut SileroVad,
-    audio: &[f32],
-) -> Result<Option<std::ops::Range<usize>>, String> {
+/// The stretch of `audio` with speech in it plus a little margin, and the
+/// speech alone, or None when Silero hears no speech at all: silence, a fan,
+/// a click.
+type Spans = (std::ops::Range<usize>, std::ops::Range<usize>);
+
+fn speech_span(vad: &mut SileroVad, audio: &[f32]) -> Result<Option<Spans>, String> {
     vad.reset();
     let (mut first, mut last, mut frames) = (None, 0, 0);
     for (index, frame) in audio.chunks_exact(VAD_FRAME).enumerate() {
@@ -591,9 +794,10 @@ fn speech_span(
     let Some(first) = first.filter(|_| frames >= 3) else {
         return Ok(None);
     };
-    let start = (first * VAD_FRAME).saturating_sub(SAMPLE_RATE * 3 / 10);
-    let end = ((last + 1) * VAD_FRAME + SAMPLE_RATE / 2).min(audio.len());
-    Ok(Some(start..end))
+    let speech = first * VAD_FRAME..(last + 1) * VAD_FRAME;
+    let start = speech.start.saturating_sub(SAMPLE_RATE * 3 / 10);
+    let end = (speech.end + SAMPLE_RATE / 2).min(audio.len());
+    Ok(Some((start..end, speech)))
 }
 
 /// Whisper through whisper.cpp, on the GPU when this build and the PC have one.
@@ -789,7 +993,36 @@ unsafe extern "C" fn should_abort(flag: *mut std::ffi::c_void) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Word, join, repeats_itself};
+    use super::{Prepared, Word, join, repeats_itself};
+
+    fn prepared(samples: Vec<f32>, speech: Option<std::ops::Range<usize>>) -> Prepared {
+        Prepared {
+            samples,
+            shift: 0.0,
+            speech,
+        }
+    }
+
+    #[test]
+    fn reuses_a_preview_only_when_nothing_was_said_after_it() {
+        let speech = vec![0.1f32; 100];
+        let preview = prepared(speech.clone(), Some(10..60));
+        // Let go after more silence: same speech, a longer margin.
+        let silence = [speech.clone(), vec![0.0; 50]].concat();
+        assert!(prepared(silence.clone(), Some(10..60)).same_speech(&preview));
+        // Cut partway into the pause, before the preview's end.
+        assert!(prepared(speech[..80].to_vec(), Some(10..60)).same_speech(&preview));
+        // You spoke again.
+        assert!(!prepared(silence.clone(), Some(10..130)).same_speech(&preview));
+        // Different audio, as after a cut changed the overlap.
+        let mut other = silence;
+        other[5] = 0.2;
+        assert!(!prepared(other, Some(10..60)).same_speech(&preview));
+        // Without voice detection, only the very same audio counts.
+        let plain = prepared(speech.clone(), None);
+        assert!(prepared(speech.clone(), None).same_speech(&plain));
+        assert!(!prepared([speech, vec![0.0; 5]].concat(), None).same_speech(&plain));
+    }
 
     fn words(timed: &[(&str, f32)]) -> Vec<Word> {
         timed

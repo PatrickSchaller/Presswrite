@@ -76,7 +76,7 @@ Right-click the Presswrite icon next to the clock on Windows, or click it in the
 
 Presswrite records only while you hold the shortcut. [Silero](https://github.com/snakers4/silero-vad) trims the silence, and a speech model turns the rest into text: NVIDIA's [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) on Windows and OpenAI's [Whisper](https://github.com/ggml-org/whisper.cpp) on Mac. Presswrite then pastes the text into the app you were using and puts your clipboard back the way it was.
 
-Long dictations are recognized in pieces while you're still talking, so even a long note shows up moments after you stop.
+Long dictations are recognized in pieces while you're still talking, so even a long note shows up moments after you stop. On Windows, your words appear in the overlay as you pause, the text is fitted to what's around your cursor (a space where needed, lowercase when you're continuing a sentence), and your clipboard comes back as soon as the app has read the dictation. You can also have it typed instead, leaving the clipboard alone.
 
 ## For developers
 

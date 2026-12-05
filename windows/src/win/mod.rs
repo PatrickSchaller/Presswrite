@@ -7,13 +7,15 @@
 //!   new shortcuts for the picker (`hook`)
 //! - audio: cpal's capture callback forwards samples to the speech engine (`audio`)
 //! - speech: Whisper on its own thread (`presswrite::engine`)
-//! - a short-lived thread per paste, so waiting never blocks the UI (`insert`)
+//! - a short-lived thread per paste, so waiting never blocks the UI, and one
+//!   that reads the text around the cursor while you talk (`insert`, `caret`)
 //!
 //! Other threads talk to the main thread with `post`, which queues an
 //! `AppEvent` and wakes the message loop.
 
 mod app;
 mod audio;
+mod caret;
 mod crash;
 mod hook;
 mod insert;
@@ -53,7 +55,7 @@ pub enum AppEvent {
     Delivered {
         id: u64,
         message: String,
-        /// When the text was pasted or copied, before the clipboard restore.
+        /// When the text was pasted, typed or copied.
         at: std::time::Instant,
     },
 }
