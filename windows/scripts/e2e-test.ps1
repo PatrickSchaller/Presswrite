@@ -208,8 +208,11 @@ try {
     Key $SPACE; Start-Sleep -Milliseconds 80; Key $SPACE -Up
     Key $SHIFT -Up; Key $CTRL -Up
     Start-Sleep -Seconds $HoldSeconds
-    # The WAV has ended, so the preview shows the words.
-    if ($Screenshot) { Save-Screen $Screenshot }
+    # The WAV has ended. Once the pause's decode is done, the preview shows the words.
+    if ($Screenshot) {
+        Start-Sleep -Seconds 4
+        Save-Screen $Screenshot
+    }
     Press-Shortcut
     Start-Sleep -Milliseconds 80
     Release-Shortcut
