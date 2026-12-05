@@ -55,9 +55,10 @@ pub fn start(
     vocabulary: Arc<Vocabulary>,
     cancel: Arc<AtomicBool>,
     level: Level,
+    preview: bool,
 ) -> Result<Microphone, String> {
     if let Some(path) = test_audio() {
-        return play_file(&path, id, engine, vocabulary, cancel, level);
+        return play_file(&path, id, engine, vocabulary, cancel, level, preview);
     }
     let host = cpal::default_host();
     let chosen = if microphone.is_empty() {
@@ -87,7 +88,7 @@ pub fn start(
         "{device} · {} Hz · {} ch · {format:?}{missing}",
         config.sample_rate, config.channels
     );
-    engine.begin(id, config.sample_rate, vocabulary, cancel);
+    engine.begin(id, config.sample_rate, vocabulary, cancel, preview);
 
     let stream = match format {
         SampleFormat::F32 => build::<f32>(&device, &config, id, engine.clone(), level, |s| s),
@@ -119,6 +120,7 @@ fn play_file(
     vocabulary: Arc<Vocabulary>,
     cancel: Arc<AtomicBool>,
     level: Level,
+    preview: bool,
 ) -> Result<Microphone, String> {
     let mut reader = hound::WavReader::open(path).map_err(|e| format!("Test audio: {e}"))?;
     let spec = reader.spec();
@@ -139,7 +141,7 @@ fn play_file(
         .map(|frame| frame.iter().sum::<f32>() / channels as f32)
         .collect();
     let rate = spec.sample_rate;
-    engine.begin(id, rate, vocabulary, cancel);
+    engine.begin(id, rate, vocabulary, cancel, preview);
 
     let stop = Arc::new(AtomicBool::new(false));
     let (engine, running) = (engine.clone(), stop.clone());

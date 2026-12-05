@@ -48,8 +48,21 @@ Wispr Flow, Claude Code, agentic coding, pull request, deployment, rollback,
 Trace Gains -> TraceGains, Trayskine's -> TraceGains
 """
 
-# Put your previous clipboard text back after pasting.
+# Show your words in the overlay while you talk. They appear each time you pause.
+live_preview = true
+
+# How the text goes in: "paste" puts it on the clipboard and presses Ctrl+V, which works
+# everywhere. "type" types it out instead and never touches your clipboard. Remote desktops,
+# terminals and long dictations are still pasted, because typing into them can drop letters.
+insert = "paste"
+
+# Put what was on your clipboard back after pasting: text, images, files.
 restore_clipboard = true
+
+# Fit each dictation to the text around your cursor: a space before it when it would run into
+# the previous word, a lowercase first word when you're continuing a sentence, and no period
+# when more of the sentence follows. Works in apps that share their text with screen readers.
+smart_spacing = true
 
 # Add a space after each dictation so the next one doesn't run into it.
 trailing_space = true
@@ -65,7 +78,10 @@ pub struct Config {
     pub use_gpu: bool,
     pub beam_size: i32,
     pub vocabulary: String,
+    pub live_preview: bool,
+    pub insert: String,
     pub restore_clipboard: bool,
+    pub smart_spacing: bool,
     pub trailing_space: bool,
 }
 
@@ -82,7 +98,10 @@ impl Default for Config {
                 "Wispr Flow, Claude Code, agentic coding, pull request, deployment, rollback,\n\
                          Trace Gains -> TraceGains, Trayskine's -> TraceGains\n"
                     .into(),
+            live_preview: true,
+            insert: "paste".into(),
             restore_clipboard: true,
+            smart_spacing: true,
             trailing_space: true,
         }
     }
@@ -108,6 +127,11 @@ impl Config {
             }
             Err(e) => Err(format!("{}: {e}", path.display())),
         }
+    }
+
+    /// `insert = "type"`: type the text instead of pasting it.
+    pub fn types(&self) -> bool {
+        self.insert.trim().eq_ignore_ascii_case("type")
     }
 
     pub fn model_path(&self, app_folder: &Path) -> PathBuf {

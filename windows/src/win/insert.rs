@@ -9,11 +9,18 @@
 //! is. (Comparing the focused control too was stricter than useful, and
 //! copied instead of pasting in apps like Claude.) Ported from the routing in
 //! `Sources/Insertion.swift`.
+//!
+//! Your clipboard comes back once the app has read the text. The text goes on
+//! the clipboard as a promise (delayed rendering): Windows asks Presswrite for
+//! it when an app reads it, which says the paste happened. With `insert =
+//! "type"`, the text is typed instead and the clipboard isn't touched.
 
+use super::caret::{self, Reading};
 use super::{AppEvent, MAIN_WINDOW, post, util::wide};
+use presswrite::text::fit;
 use std::ffi::c_void;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HWND};
 use windows_sys::Win32::Security::{
@@ -21,8 +28,8 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
-    GetClipboardFormatNameW, GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW,
-    SetClipboardData,
+    GetClipboardFormatNameW, GetClipboardSequenceNumber, GetOpenClipboardWindow, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -36,8 +43,9 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC,
-    MapVirtualKeyW, SendInput, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+    KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VK_CONTROL, VK_LWIN, VK_MENU,
+    VK_RETURN, VK_RWIN, VK_SHIFT, VK_V,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ES_PASSWORD, GUITHREADINFO, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo,
@@ -128,47 +136,78 @@ pub fn save_clipboard(restore_clipboard: bool) -> Saved {
     saved
 }
 
-/// Inserts on a background thread and reports back with `AppEvent::Delivered`.
-pub fn deliver(id: u64, text: String, target: Option<Target>, saved: Saved) {
+pub struct Options {
+    /// `insert = "type"`: type the text where that works, instead of pasting.
+    pub types: bool,
+    pub trailing_space: bool,
+}
+
+/// Inserts on a background thread and reports back with `AppEvent::Delivered`
+/// as soon as the text is in. Your clipboard comes back after that, once the
+/// app has read the text.
+pub fn deliver(
+    id: u64,
+    text: String,
+    target: Option<Target>,
+    saved: Saved,
+    field: Reading,
+    options: Options,
+) {
     std::thread::spawn(move || {
-        let (message, restore) = insert(&text, target, &saved);
-        let at = Instant::now();
-        if let Some((previous, ours)) = restore {
-            // Give the app time to read the clipboard before putting yours back,
-            // and leave it alone if anything else has written to it since.
-            std::thread::sleep(Duration::from_millis(800));
-            if unsafe { GetClipboardSequenceNumber() } == ours {
-                previous.restore();
-            }
-        }
-        post(AppEvent::Delivered { id, message, at });
+        let message = insert(id, &text, target, &saved, &field, &options);
+        post(AppEvent::Delivered {
+            id,
+            message,
+            at: Instant::now(),
+        });
+        restore_when_read(id);
     });
 }
 
-/// The clipboard to put back after pasting, and the clipboard's sequence
-/// number right after the dictation was written to it.
-type Restore = Option<(Arc<Snapshot>, u32)>;
-
-fn insert(text: &str, target: Option<Target>, saved: &Saved) -> (String, Restore) {
+fn insert(
+    id: u64,
+    text: &str,
+    target: Option<Target>,
+    saved: &Saved,
+    field: &Reading,
+    options: &Options,
+) -> String {
+    // Copied text is pasted somewhere else by hand, so it isn't fitted.
+    let plain = fit(text, None, options.trailing_space);
     let Some(target) = target else {
-        return (copy_only(text, "No text field was focused"), None);
+        return copy_only(&plain, "No text field was focused");
     };
-    if is_password_field(target.focus as HWND) {
-        return ("Password field · nothing inserted".into(), None);
+    // Read while you talked; usually long done.
+    let field = caret::wait(field, Duration::from_millis(300));
+    if field.password || is_password_field(target.focus as HWND) {
+        return "Password field · nothing inserted".into();
     }
+    let text = fit(text, field.context.as_ref(), options.trailing_space);
     if is_elevated(target.process) && !is_elevated(unsafe { GetCurrentProcessId() }) {
         // Windows blocks simulated keys into apps running as administrator.
-        return (copy_only(text, "That app runs as administrator"), None);
+        return copy_only(&plain, "That app runs as administrator");
     }
     // Shift, Alt or Win still held from the shortcut would turn Ctrl+V into
     // another command. Wait for them to come up.
-    if !wait_for_modifiers_released(Duration::from_secs(2)) {
-        return (copy_only(text, "Shortcut keys still held"), None);
+    if !wait_for_released(&[VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN], Duration::from_secs(2)) {
+        return copy_only(&plain, "Shortcut keys still held");
     }
     if !target.in_front() {
-        return (copy_only(text, "Window changed"), None);
+        return copy_only(&plain, "Window changed");
+    }
+    // Typed letters with Ctrl held would be shortcuts, so wait for it too.
+    if options.types
+        && types_into(&target, &text)
+        && wait_for_released(&[VK_CONTROL], Duration::from_secs(1))
+        && target.in_front()
+        && type_text(&text)
+    {
+        return "Typed".into();
     }
 
+    // An earlier paste may still be waiting to put your clipboard back. Do
+    // that now, so that's what is saved below.
+    settle();
     // Saving a big clipboard can take a moment: wait rather than compete for it.
     let deadline = Instant::now() + Duration::from_secs(2);
     while saved.get().is_none() && Instant::now() < deadline {
@@ -182,17 +221,226 @@ fn insert(text: &str, target: Option<Target>, saved: &Saved) -> (String, Restore
         _ => Snapshot::take().map(Arc::new),
     }
     .filter(|snapshot| !snapshot.formats.is_empty());
-    if !write_clipboard_text(text) {
-        return ("Clipboard busy · try again".into(), None);
+    let written = match previous {
+        Some(previous) => promise(id, &text, previous, target.process),
+        None => write_clipboard_text(&text),
+    };
+    if !written {
+        return "Clipboard busy · try again".into();
     }
-    let ours = unsafe { GetClipboardSequenceNumber() };
     if !target.in_front() {
-        return ("Window changed · copied, press Ctrl+V".into(), None);
+        keep(&text);
+        return "Window changed · copied, press Ctrl+V".into();
     }
     if !send_paste() {
-        return ("Paste was blocked · copied, press Ctrl+V".into(), None);
+        keep(&text);
+        return "Paste was blocked · copied, press Ctrl+V".into();
     }
-    ("Inserted".into(), previous.map(|previous| (previous, ours)))
+    "Inserted".into()
+}
+
+/// A paste waiting to put your clipboard back.
+struct Pending {
+    id: u64,
+    /// The text, as the clipboard stores it (UTF-16, ending in 0).
+    text: Vec<u8>,
+    previous: Arc<Snapshot>,
+    /// The app the text was pasted into.
+    target: u32,
+    since: Instant,
+    /// The clipboard's sequence number with the text on it. If it changes,
+    /// something else was copied, and that's left alone.
+    sequence: Option<u32>,
+    /// When the text was first read, and by which process.
+    read: Option<(Instant, u32)>,
+}
+
+impl Pending {
+    fn due(&self) -> bool {
+        let waited = self.since.elapsed();
+        match self.read {
+            // The app you dictated into has the text. A moment more in case it
+            // reads the clipboard twice.
+            Some((at, reader)) if reader == self.target => {
+                at.elapsed() >= Duration::from_millis(250)
+            }
+            // Something else read it first, like a clipboard manager, so the
+            // app's own read can't be seen. Wait as long as Presswrite always did.
+            Some(_) => waited >= Duration::from_millis(800),
+            // Not read yet: a busy app can take a while to get to the Ctrl+V.
+            None => waited >= Duration::from_secs(5),
+        }
+    }
+}
+
+static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
+
+fn pending() -> MutexGuard<'static, Option<Pending>> {
+    PENDING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Puts `text` on the clipboard as a promise: Windows asks for the text
+/// (`render`) only when an app reads it.
+fn promise(id: u64, text: &str, previous: Arc<Snapshot>, target: u32) -> bool {
+    let bytes: Vec<u8> = wide(text).iter().flat_map(|c| c.to_le_bytes()).collect();
+    // In place before the clipboard changes, since an app may read it at once.
+    *pending() = Some(Pending {
+        id,
+        text: bytes,
+        previous,
+        target,
+        since: Instant::now(),
+        sequence: None,
+        read: None,
+    });
+    unsafe {
+        if !open_clipboard() {
+            *pending() = None;
+            return false;
+        }
+        EmptyClipboard();
+        SetClipboardData(CF_UNICODETEXT as u32, std::ptr::null_mut());
+        exclude_from_history();
+        CloseClipboard();
+        let sequence = GetClipboardSequenceNumber();
+        if let Some(pending) = pending().as_mut().filter(|p| p.id == id) {
+            // `render` may already have run and recorded a newer one.
+            pending.sequence.get_or_insert(sequence);
+        }
+    }
+    true
+}
+
+/// The main window's WM_RENDERFORMAT: an app is reading the promised text.
+/// The reader has the clipboard open, so this only hands the text over.
+pub fn render(format: u32) {
+    if format != CF_UNICODETEXT as u32 {
+        return;
+    }
+    let mut pending = pending();
+    let Some(pending) = pending.as_mut() else {
+        return;
+    };
+    unsafe {
+        set_bytes(format, &pending.text);
+        let window = GetOpenClipboardWindow();
+        let mut reader = 0;
+        if !window.is_null() {
+            GetWindowThreadProcessId(window, &mut reader);
+        }
+        pending.read.get_or_insert((Instant::now(), reader));
+        pending.sequence = Some(GetClipboardSequenceNumber());
+    }
+}
+
+/// Waits until the app has read the text, then puts your clipboard back.
+fn restore_when_read(id: u64) {
+    loop {
+        std::thread::sleep(Duration::from_millis(25));
+        let due = match pending().as_ref() {
+            Some(pending) if pending.id == id => pending.due(),
+            _ => return, // Nothing to put back, or it's done.
+        };
+        if due && settle() {
+            return;
+        }
+    }
+}
+
+/// Puts your clipboard back now if a paste is waiting to, unless something
+/// else was copied since. Returns false if the clipboard was busy.
+pub fn settle() -> bool {
+    if pending().is_none() {
+        return true;
+    }
+    unsafe {
+        // While it's open, no app can be partway through reading the text.
+        if !open_clipboard() {
+            return false;
+        }
+        let taken = pending().take();
+        if let Some(pending) = taken
+            && pending.sequence == Some(GetClipboardSequenceNumber())
+        {
+            EmptyClipboard();
+            for (format, data) in &pending.previous.formats {
+                set_bytes(*format, data);
+            }
+            exclude_from_history();
+        }
+        CloseClipboard();
+    }
+    true
+}
+
+/// Leaves `text` on the clipboard for you to paste, instead of a promise
+/// that's about to be replaced by your old clipboard.
+fn keep(text: &str) {
+    pending().take();
+    write_clipboard_text(text);
+}
+
+/// Typing works in most apps. Remote desktops can drop or repeat typed
+/// letters, a terminal would run each line as it's typed, and long text types
+/// slowly, so those are pasted.
+fn types_into(target: &Target, text: &str) -> bool {
+    const REMOTE: &[&str] = &[
+        "mstsc.exe",
+        "msrdc.exe",
+        "vmconnect.exe",
+        "wfica32.exe",
+        "cdviewer.exe",
+        "vmware-view.exe",
+    ];
+    // Windows Terminal, the classic console, and common others.
+    const TERMINALS: &[&str] = &[
+        "CASCADIA_HOSTING_WINDOW_CLASS",
+        "ConsoleWindowClass",
+        "mintty",
+        "org.wezfurlong.wezterm",
+        "Alacritty",
+    ];
+    let app = target.app_name().to_lowercase();
+    let class = class_name(target.window as HWND);
+    text.chars().count() <= 1000
+        && !REMOTE.contains(&app.as_str())
+        && !TERMINALS.iter().any(|t| class.eq_ignore_ascii_case(t))
+}
+
+/// Types `text` as Unicode keystrokes. False if Windows took none of them,
+/// as happens when the app is protected from simulated input.
+fn type_text(text: &str) -> bool {
+    let mut inputs = Vec::new();
+    for unit in text.encode_utf16() {
+        match unit {
+            0x0D => {} // The \n after it is the Enter.
+            0x0A => inputs.extend([key_input(VK_RETURN, false), key_input(VK_RETURN, true)]),
+            _ => {
+                for up in [false, true] {
+                    inputs.push(INPUT {
+                        r#type: INPUT_KEYBOARD,
+                        Anonymous: INPUT_0 {
+                            ki: KEYBDINPUT {
+                                wVk: 0,
+                                wScan: unit,
+                                dwFlags: KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { 0 },
+                                time: 0,
+                                dwExtraInfo: super::hook::INJECTED,
+                            },
+                        },
+                    });
+                }
+            }
+        }
+    }
+    let sent = unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
+    sent > 0
 }
 
 fn copy_only(text: &str, reason: &str) -> String {
@@ -207,13 +455,10 @@ fn key_down(key: u16) -> bool {
     unsafe { GetAsyncKeyState(key as i32) as u16 & 0x8000 != 0 }
 }
 
-fn wait_for_modifiers_released(limit: Duration) -> bool {
+fn wait_for_released(keys: &[u16], limit: Duration) -> bool {
     let deadline = Instant::now() + limit;
     loop {
-        if ![VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]
-            .into_iter()
-            .any(key_down)
-        {
+        if !keys.iter().copied().any(key_down) {
             return true;
         }
         if Instant::now() >= deadline {
@@ -275,11 +520,15 @@ fn is_password_field(focus: HWND) -> bool {
     if focus.is_null() {
         return false;
     }
-    let mut class = [0u16; 32];
-    let length = unsafe { GetClassNameW(focus, class.as_mut_ptr(), class.len() as i32) };
-    let class = String::from_utf16_lossy(&class[..length.max(0) as usize]);
+    let class = class_name(focus);
     let style = unsafe { GetWindowLongW(focus, GWL_STYLE) } as u32;
     class.eq_ignore_ascii_case("Edit") && style & ES_PASSWORD as u32 != 0
+}
+
+fn class_name(window: HWND) -> String {
+    let mut class = [0u16; 64];
+    let length = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) };
+    String::from_utf16_lossy(&class[..length.max(0) as usize])
 }
 
 fn is_elevated(process: u32) -> bool {
@@ -386,21 +635,6 @@ impl Snapshot {
     /// Nothing has written to the clipboard since this was taken.
     fn is_current(&self) -> bool {
         unsafe { GetClipboardSequenceNumber() == self.sequence }
-    }
-
-    fn restore(&self) -> bool {
-        unsafe {
-            if !open_clipboard() {
-                return false;
-            }
-            EmptyClipboard();
-            for (format, data) in &self.formats {
-                set_bytes(*format, data);
-            }
-            exclude_from_history();
-            CloseClipboard();
-            true
-        }
     }
 }
 

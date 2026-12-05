@@ -1,6 +1,9 @@
 //! The status pill near the bottom of the screen. It never takes focus
 //! (WS_EX_NOACTIVATE), ignores the mouse (WS_EX_TRANSPARENT) and stays off the
 //! taskbar (WS_EX_TOOLWINDOW), so your cursor stays in the editor.
+//!
+//! While you talk, the live preview grows the pill upward into a panel with
+//! your latest words above the meter.
 
 use super::audio::Level;
 use super::util::wide;
@@ -9,8 +12,8 @@ use std::sync::atomic::Ordering;
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CLEARTYPE_QUALITY, CreateFontW, CreateRoundRectRgn, CreateSolidBrush,
-    DEFAULT_CHARSET, DT_CALCRECT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW,
-    EndPaint, FW_SEMIBOLD, FillRect, GetDC, GetMonitorInfoW, HDC, HFONT, InvalidateRect,
+    DEFAULT_CHARSET, DT_CALCRECT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
+    DeleteObject, DrawTextW, EndPaint, FW_NORMAL, FW_SEMIBOLD, FillRect, GetDC, GetMonitorInfoW, HDC, HFONT, InvalidateRect,
     MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, PAINTSTRUCT, ReleaseDC, SelectObject,
     SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
 };
@@ -28,6 +31,12 @@ const BARS: usize = 9;
 const BACKGROUND: u32 = rgb(24, 27, 33);
 const TEXT: u32 = rgb(230, 242, 255);
 const ACCENT: u32 = rgb(59, 200, 245);
+const PREVIEW_TEXT: u32 = rgb(200, 212, 226);
+/// The preview shows about three lines of your latest words.
+const PREVIEW_CHARACTERS: usize = 180;
+const PREVIEW_WIDTH: f32 = 540.0;
+/// The status row: meter and message. The pill is exactly this tall.
+const ROW: f32 = 44.0;
 
 const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     r as u32 | (g as u32) << 8 | (b as u32) << 16
@@ -36,9 +45,12 @@ const fn rgb(r: u8, g: u8, b: u8) -> u32 {
 #[derive(Default)]
 struct State {
     text: Vec<u16>,
+    /// Your words so far, while you talk. Empty shows just the pill.
+    preview: Vec<u16>,
     meter: Option<Level>,
     history: [f32; BARS],
     font: usize,
+    preview_font: usize,
 }
 
 thread_local! {
@@ -90,25 +102,8 @@ impl Overlay {
             state.meter = meter.clone();
             state.history = [0.0; BARS];
             if state.font == 0 {
-                let face = wide("Segoe UI");
-                state.font = unsafe {
-                    CreateFontW(
-                        -(15.0 * scale) as i32,
-                        0,
-                        0,
-                        0,
-                        FW_SEMIBOLD as i32,
-                        0,
-                        0,
-                        0,
-                        DEFAULT_CHARSET as u32,
-                        0,
-                        0,
-                        CLEARTYPE_QUALITY as u32,
-                        0,
-                        face.as_ptr(),
-                    )
-                } as usize;
+                state.font = font(15.0 * scale, FW_SEMIBOLD as i32);
+                state.preview_font = font(14.5 * scale, FW_NORMAL as i32);
             }
         });
         unsafe {
@@ -126,8 +121,27 @@ impl Overlay {
         }
     }
 
+    /// Shows your words so far above the message, or just the pill when
+    /// `text` is empty. Kept until `flash` or `hide`.
+    pub fn preview(&self, text: &str) {
+        let tail = presswrite::text::tail(text, PREVIEW_CHARACTERS);
+        let changed = STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            let preview: Vec<u16> = tail.encode_utf16().collect();
+            let changed = state.preview != preview;
+            state.preview = preview;
+            changed && state.font != 0
+        });
+        if changed {
+            let scale = unsafe { GetDpiForWindow(self.window) }.max(96) as f32 / 96.0;
+            self.place(scale);
+            unsafe { InvalidateRect(self.window, std::ptr::null(), 0) };
+        }
+    }
+
     /// Shows a message, then hides after `milliseconds`.
     pub fn flash(&self, text: &str, milliseconds: u32) {
+        STATE.with(|state| state.borrow_mut().preview.clear());
         self.show(text, None);
         unsafe { SetTimer(self.window, TIMER_HIDE, milliseconds, None) };
     }
@@ -138,13 +152,25 @@ impl Overlay {
             KillTimer(self.window, TIMER_HIDE);
             ShowWindow(self.window, SW_HIDE);
         }
-        STATE.with(|state| state.borrow_mut().meter = None);
+        STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            state.meter = None;
+            state.preview.clear();
+        });
     }
 
-    /// Bottom centre of the screen you're working on, sized to the text.
+    /// Bottom centre of the screen you're working on, sized to the text. With
+    /// a preview it grows upward, so the status row stays where it was.
     fn place(&self, scale: f32) {
         let s = |v: f32| (v * scale).round() as i32;
-        let text_width = STATE.with(|state| {
+        let area = unsafe {
+            let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST);
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            GetMonitorInfoW(monitor, &mut info);
+            info.rcWork
+        };
+        let (width, height, corner) = STATE.with(|state| {
             let state = state.borrow();
             unsafe {
                 let dc = GetDC(self.window);
@@ -161,18 +187,34 @@ impl Overlay {
                     &mut rect,
                     DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
                 );
+                let pill = s(16.0 + 52.0 + 12.0 + 18.0) + rect.right - rect.left;
+                let result = if state.preview.is_empty() {
+                    (pill, s(ROW), s(ROW))
+                } else {
+                    let width = pill
+                        .max(s(PREVIEW_WIDTH))
+                        .min(area.right - area.left - s(48.0));
+                    SelectObject(dc, state.preview_font as HFONT);
+                    let mut text = RECT {
+                        left: 0,
+                        top: 0,
+                        right: width - s(36.0),
+                        bottom: 0,
+                    };
+                    draw_text(
+                        dc,
+                        &state.preview,
+                        &mut text,
+                        DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX,
+                    );
+                    (width, s(16.0) + text.bottom + s(ROW), s(28.0))
+                };
                 SelectObject(dc, old);
                 ReleaseDC(self.window, dc);
-                rect.right - rect.left
+                result
             }
         });
-        let (width, height) = (s(16.0 + 52.0 + 12.0 + 18.0) + text_width, s(44.0));
         unsafe {
-            let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST);
-            let mut info: MONITORINFO = std::mem::zeroed();
-            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-            GetMonitorInfoW(monitor, &mut info);
-            let area = info.rcWork;
             let x = area.left + (area.right - area.left - width) / 2;
             let y = area.bottom - height - s(40.0);
             SetWindowPos(
@@ -184,7 +226,7 @@ impl Overlay {
                 height,
                 SWP_NOACTIVATE,
             );
-            let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, height, height);
+            let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, corner, corner);
             SetWindowRgn(self.window, region, 1); // The window owns the region now.
         }
     }
@@ -247,7 +289,9 @@ unsafe fn paint(window: HWND) {
         STATE.with(|state| {
             let state = state.borrow();
             let accent = CreateSolidBrush(ACCENT);
-            let middle = client.bottom / 2;
+            // The status row is at the bottom; a preview fills the space above.
+            let row_top = client.bottom - s(ROW);
+            let middle = row_top + s(ROW) / 2;
             let (left, bar, gap) = (s(18.0), s(3.0).max(2), s(2.5).max(1));
             for (index, value) in state.history.iter().enumerate() {
                 // Without a meter, show a calm static mark.
@@ -268,12 +312,23 @@ unsafe fn paint(window: HWND) {
             }
             DeleteObject(accent);
 
-            let old = SelectObject(dc, state.font as HFONT);
             SetBkMode(dc, TRANSPARENT as i32);
+            let old = SelectObject(dc, state.preview_font as HFONT);
+            if !state.preview.is_empty() {
+                SetTextColor(dc, PREVIEW_TEXT);
+                let mut rect = RECT {
+                    left: s(18.0),
+                    top: s(14.0),
+                    right: client.right - s(18.0),
+                    bottom: row_top,
+                };
+                draw_text(dc, &state.preview, &mut rect, DT_WORDBREAK | DT_NOPREFIX);
+            }
+            SelectObject(dc, state.font as HFONT);
             SetTextColor(dc, TEXT);
             let mut rect = RECT {
                 left: s(16.0 + 52.0 + 12.0),
-                top: 0,
+                top: row_top,
                 right: client.right - s(12.0),
                 bottom: client.bottom,
             };
@@ -287,6 +342,28 @@ unsafe fn paint(window: HWND) {
         });
         EndPaint(window, &paint);
     }
+}
+
+fn font(height: f32, weight: i32) -> usize {
+    let face = wide("Segoe UI");
+    unsafe {
+        CreateFontW(
+            -height as i32,
+            0,
+            0,
+            0,
+            weight,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as u32,
+            0,
+            0,
+            CLEARTYPE_QUALITY as u32,
+            0,
+            face.as_ptr(),
+        )
+    } as usize
 }
 
 /// Windows can paint the overlay before it has any text. DrawTextW reads the

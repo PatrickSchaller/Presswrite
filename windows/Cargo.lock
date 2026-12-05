@@ -1041,6 +1041,7 @@ dependencies = [
  "toml",
  "transcribe-rs",
  "whisper-rs",
+ "windows",
  "windows-sys",
 ]
 
