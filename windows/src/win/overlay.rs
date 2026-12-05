@@ -292,7 +292,24 @@ unsafe fn paint(window: HWND) {
             // The status row is at the bottom; a preview fills the space above.
             let row_top = client.bottom - s(ROW);
             let middle = row_top + s(ROW) / 2;
-            let (left, bar, gap) = (s(18.0), s(3.0).max(2), s(2.5).max(1));
+            // Centred: in the pill this is no shift, in a wider preview panel
+            // the meter and status sit in the middle like the pill did.
+            let old = SelectObject(dc, state.font as HFONT);
+            let mut measured = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            draw_text(
+                dc,
+                &state.text,
+                &mut measured,
+                DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            let pill = s(16.0 + 52.0 + 12.0 + 18.0) + measured.right - measured.left;
+            let shift = ((client.right - pill) / 2).max(0);
+            let (left, bar, gap) = (shift + s(18.0), s(3.0).max(2), s(2.5).max(1));
             for (index, value) in state.history.iter().enumerate() {
                 // Without a meter, show a calm static mark.
                 let value = if state.meter.is_some() {
@@ -313,7 +330,7 @@ unsafe fn paint(window: HWND) {
             DeleteObject(accent);
 
             SetBkMode(dc, TRANSPARENT as i32);
-            let old = SelectObject(dc, state.preview_font as HFONT);
+            SelectObject(dc, state.preview_font as HFONT);
             if !state.preview.is_empty() {
                 SetTextColor(dc, PREVIEW_TEXT);
                 let mut rect = RECT {
@@ -327,7 +344,7 @@ unsafe fn paint(window: HWND) {
             SelectObject(dc, state.font as HFONT);
             SetTextColor(dc, TEXT);
             let mut rect = RECT {
-                left: s(16.0 + 52.0 + 12.0),
+                left: shift + s(16.0 + 52.0 + 12.0),
                 top: row_top,
                 right: client.right - s(12.0),
                 bottom: client.bottom,
