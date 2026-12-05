@@ -362,8 +362,8 @@ fn font(height: f32, weight: i32) -> usize {
             CLEARTYPE_QUALITY as u32,
             0,
             face.as_ptr(),
-        )
-    } as usize
+        ) as usize
+    }
 }
 
 /// Windows can paint the overlay before it has any text. DrawTextW reads the
