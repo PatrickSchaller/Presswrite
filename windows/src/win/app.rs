@@ -242,6 +242,7 @@ pub fn run() {
         last_result: None,
         announced: false,
     };
+    app.overlay.set_captions(app.config.captions());
     app.load_model();
     app.refresh_tray();
     APP.with(|cell| *cell.borrow_mut() = Some(app));
@@ -821,6 +822,7 @@ impl App {
         self.shortcut = shortcut;
         self.mouse = mouse;
         self.config = config;
+        self.overlay.set_captions(self.config.captions());
         self.load_model();
         self.refresh_tray();
         self.overlay.flash(

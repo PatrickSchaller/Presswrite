@@ -48,8 +48,12 @@ Wispr Flow, Claude Code, agentic coding, pull request, deployment, rollback,
 Trace Gains -> TraceGains, Trayskine's -> TraceGains
 """
 
-# Show your words in the overlay while you talk. They appear each time you pause.
+# Show your words in the overlay while you talk, about a second behind you.
 live_preview = true
+
+# How the overlay shows them: "captions" for two large lines that scroll like subtitles, or
+# "classic" for the smaller panel that grows with your words.
+overlay = "captions"
 
 # How the text goes in: "paste" puts it on the clipboard and presses Ctrl+V, which works
 # everywhere. "type" types it out instead and never touches your clipboard. Remote desktops,
@@ -79,6 +83,7 @@ pub struct Config {
     pub beam_size: i32,
     pub vocabulary: String,
     pub live_preview: bool,
+    pub overlay: String,
     pub insert: String,
     pub restore_clipboard: bool,
     pub smart_spacing: bool,
@@ -99,6 +104,7 @@ impl Default for Config {
                          Trace Gains -> TraceGains, Trayskine's -> TraceGains\n"
                     .into(),
             live_preview: true,
+            overlay: "captions".into(),
             insert: "paste".into(),
             restore_clipboard: true,
             smart_spacing: true,
@@ -130,6 +136,11 @@ impl Config {
     }
 
     /// `insert = "type"`: type the text instead of pasting it.
+    /// The overlay shows the preview as captions rather than the classic panel.
+    pub fn captions(&self) -> bool {
+        !self.overlay.trim().eq_ignore_ascii_case("classic")
+    }
+
     pub fn types(&self) -> bool {
         self.insert.trim().eq_ignore_ascii_case("type")
     }

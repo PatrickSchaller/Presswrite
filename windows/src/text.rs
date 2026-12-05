@@ -127,6 +127,29 @@ pub fn tail(text: &str, limit: usize) -> String {
     format!("…{words}")
 }
 
+/// Breaks `text` into lines no wider than `width`, at spaces, as `measure`
+/// counts width. A word wider than a line gets a line of its own.
+pub fn wrap(text: &str, width: i32, measure: impl Fn(&str) -> i32) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let candidate = if line.is_empty() {
+            word.to_string()
+        } else {
+            format!("{line} {word}")
+        };
+        if !line.is_empty() && measure(&candidate) > width {
+            lines.push(std::mem::replace(&mut line, word.to_string()));
+        } else {
+            line = candidate;
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,6 +250,17 @@ mod tests {
             fit("So we agree.", Some(&around("(", "")), false),
             "so we agree."
         );
+    }
+
+    #[test]
+    fn wraps_at_spaces() {
+        let width = |text: &str| text.chars().count() as i32;
+        assert_eq!(
+            wrap("one two three four five", 9, width),
+            ["one two", "three", "four five"]
+        );
+        assert_eq!(wrap("  ", 9, width), Vec::<String>::new());
+        assert_eq!(wrap("extraordinarily long", 5, width), ["extraordinarily", "long"]);
     }
 
     #[test]

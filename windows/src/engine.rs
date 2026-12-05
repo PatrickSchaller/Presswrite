@@ -213,6 +213,13 @@ struct Take {
     preview: Option<Preview>,
     /// The current pause already has its preview.
     previewed_pause: bool,
+    /// What the overlay shows for the audio since the last cut: the pause
+    /// preview's words, then the latest words decoded while you talk.
+    live: Option<Live>,
+    /// How much of the audio since the last cut `live` has heard.
+    live_end: usize,
+    /// When `live` last caught up while you talked.
+    live_at: Option<Instant>,
     /// The last section with words came from the preview.
     reused: bool,
 }
@@ -222,15 +229,25 @@ struct Preview {
     result: Recognized,
 }
 
+/// Words for the overlay, timed from the start of the take. They cover the
+/// take from `from` seconds on.
+struct Live {
+    from: f32,
+    words: Vec<Word>,
+}
+
+fn seconds(samples: usize) -> f32 {
+    samples as f32 / SAMPLE_RATE as f32
+}
+
 impl Take {
     /// The text so far, including the preview, with vocabulary fixes and cleanup.
     fn text(&self) -> String {
-        let (mut texts, mut words) = (self.texts.clone(), self.words.clone());
-        if let Some(preview) = &self.preview {
-            let overlap = self.overlap.len();
-            add(&mut texts, &mut words, preview.result.clone(), self.decoded, overlap);
+        let mut words = self.words.clone();
+        if let Some(live) = &self.live {
+            join(&mut words, live.words.clone(), live.from, seconds(self.decoded));
         }
-        cleanup::light(&self.vocabulary.apply(&raw_text(&texts, &words)))
+        cleanup::light(&self.vocabulary.apply(&raw_text(&self.texts, &words)))
     }
 }
 
@@ -260,7 +277,6 @@ fn add(
             true
         }
         Recognized::Words(new) if !new.is_empty() => {
-            let seconds = |samples: usize| samples as f32 / SAMPLE_RATE as f32;
             let (from, to) = (seconds(start - overlap), seconds(start));
             let new = new.into_iter().map(|word| Word {
                 start: word.start + from,
@@ -275,7 +291,21 @@ fn add(
 
 /// How long you pause before the preview catches up with you. If you let go
 /// without saying more, the preview's decode is the last section.
-const PREVIEW_PAUSE: f32 = 0.5;
+const PREVIEW_PAUSE: f32 = 0.3;
+/// While you talk, the overlay catches up after each second of new audio...
+const LIVE_EVERY: usize = SAMPLE_RATE;
+/// ...decoding only the latest five seconds, so an update takes a fraction
+/// of a second and never holds up your release for long. Each overlaps the
+/// last by four seconds, enough to join them where you took a breath.
+const LIVE_WINDOW: usize = SAMPLE_RATE * 5;
+/// A window's first and last words are heard without what's around them, so
+/// they can come out wrong: the join stays this far from its start...
+const LIVE_CONTEXT: f32 = 1.5;
+/// ...and words starting this close to its end wait for the next update.
+const LIVE_EDGE: f32 = 0.4;
+/// At most one update a second, even when audio arrives faster than you
+/// speak (a file, or catching up after a slow moment).
+const LIVE_PACE: std::time::Duration = std::time::Duration::from_secs(1);
 /// The longest stretch decoded for a preview, so one can't hold up your
 /// release for long.
 const PREVIEW_LIMIT: usize = SAMPLE_RATE * 15;
@@ -352,6 +382,9 @@ fn run(receiver: Receiver<Command>, events: impl Fn(Event)) {
                     previews: preview,
                     preview: None,
                     previewed_pause: false,
+                    live: None,
+                    live_end: 0,
+                    live_at: None,
                     reused: false,
                 });
             }
@@ -456,6 +489,8 @@ fn decode(
     // A preview covers the audio since the last cut; after this one it's stale.
     let preview = take.preview.take();
     take.previewed_pause = false;
+    take.live = None;
+    take.live_end = 0;
     if take.failure.is_some()
         || take.cancel.load(Ordering::Relaxed)
         || !segmenter::has_speech(audio)
@@ -495,25 +530,37 @@ fn decode(
     }
 }
 
-/// Once per pause, decodes the audio since the last cut for the preview.
-/// Returns true if there's a new preview.
+/// Catches the overlay up with you: once per pause, the audio since the last
+/// cut, kept to reuse if you let go; while you talk, the latest few seconds.
+/// Returns true if there are new words to show.
 fn preview(take: &mut Take, transcriber: &mut Transcriber) -> bool {
-    if take.segmenter.quiet_seconds() < PREVIEW_PAUSE {
-        take.previewed_pause = false;
+    if !transcriber.previews() || take.failure.is_some() || take.cancel.load(Ordering::Relaxed) {
         return false;
     }
-    if take.previewed_pause
-        || !transcriber.previews()
-        || take.failure.is_some()
-        || take.cancel.load(Ordering::Relaxed)
+    if take.segmenter.quiet_seconds() >= PREVIEW_PAUSE {
+        if take.previewed_pause {
+            return false;
+        }
+        take.previewed_pause = true;
+        return pause_preview(take, transcriber);
+    }
+    take.previewed_pause = false;
+    if take.segmenter.pending().len() < take.live_end + LIVE_EVERY
+        || take.live_at.is_some_and(|at| at.elapsed() < LIVE_PACE)
     {
         return false;
     }
-    take.previewed_pause = true;
+    take.live_at = Some(Instant::now());
+    live_preview(take, transcriber)
+}
+
+/// Decodes everything since the last cut, as the last section would be.
+fn pause_preview(take: &mut Take, transcriber: &mut Transcriber) -> bool {
     let pending = take.segmenter.pending();
     if pending.len() > PREVIEW_LIMIT || !segmenter::has_speech(pending) {
         return false;
     }
+    let end = pending.len();
     let Ok(Some(prepared)) = transcriber.prepare(&take.overlap, pending) else {
         return false;
     };
@@ -521,7 +568,63 @@ fn preview(take: &mut Take, transcriber: &mut Transcriber) -> bool {
     else {
         return false;
     };
+    if let Recognized::Words(words) = &result {
+        // Timed from the start of what was decoded: the overlap, then the new audio.
+        let from = seconds(take.decoded - take.overlap.len());
+        let words = words
+            .iter()
+            .map(|word| Word {
+                start: word.start + from,
+                ..word.clone()
+            })
+            .collect();
+        take.live = Some(Live { from, words });
+        take.live_end = end;
+    }
     take.preview = Some(Preview { prepared, result });
+    true
+}
+
+/// Decodes the latest few seconds and joins them to the words shown so far.
+fn live_preview(take: &mut Take, transcriber: &mut Transcriber) -> bool {
+    let pending = take.segmenter.pending();
+    let end = pending.len();
+    let start = end.saturating_sub(LIVE_WINDOW);
+    let previous = std::mem::replace(&mut take.live_end, end);
+    if !segmenter::has_speech(&pending[start..]) {
+        return false;
+    }
+    let Ok(Some(prepared)) = transcriber.prepare(&[], &pending[start..]) else {
+        return false;
+    };
+    let Ok(Recognized::Words(words)) =
+        transcriber.recognize(&prepared, &take.vocabulary.prompt, &take.cancel)
+    else {
+        return false;
+    };
+    let at = seconds(take.decoded + start);
+    let edge = seconds(take.decoded + end) - LIVE_EDGE;
+    let words = words
+        .into_iter()
+        .map(|word| Word {
+            start: word.start + at,
+            ..word
+        })
+        .filter(|word| word.start < edge);
+    match &mut take.live {
+        Some(live) if start > 0 => join(
+            &mut live.words,
+            words,
+            at + LIVE_CONTEXT,
+            seconds(take.decoded + previous) - LIVE_EDGE,
+        ),
+        _ => {
+            take.live = Some(Live {
+                from: at,
+                words: words.collect(),
+            })
+        }
+    }
     true
 }
 
