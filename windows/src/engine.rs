@@ -218,6 +218,8 @@ struct Take {
     live: Option<Live>,
     /// How much of the audio since the last cut `live` has heard.
     live_end: usize,
+    /// When `live` last caught up while you talked.
+    live_at: Option<Instant>,
     /// The last section with words came from the preview.
     reused: bool,
 }
@@ -296,6 +298,14 @@ const LIVE_EVERY: usize = SAMPLE_RATE;
 /// of a second and never holds up your release for long. Each overlaps the
 /// last by four seconds, enough to join them where you took a breath.
 const LIVE_WINDOW: usize = SAMPLE_RATE * 5;
+/// A window's first and last words are heard without what's around them, so
+/// they can come out wrong: the join stays this far from its start...
+const LIVE_CONTEXT: f32 = 1.5;
+/// ...and words starting this close to its end wait for the next update.
+const LIVE_EDGE: f32 = 0.4;
+/// At most one update a second, even when audio arrives faster than you
+/// speak (a file, or catching up after a slow moment).
+const LIVE_PACE: std::time::Duration = std::time::Duration::from_secs(1);
 /// The longest stretch decoded for a preview, so one can't hold up your
 /// release for long.
 const PREVIEW_LIMIT: usize = SAMPLE_RATE * 15;
@@ -374,6 +384,7 @@ fn run(receiver: Receiver<Command>, events: impl Fn(Event)) {
                     previewed_pause: false,
                     live: None,
                     live_end: 0,
+                    live_at: None,
                     reused: false,
                 });
             }
@@ -534,9 +545,12 @@ fn preview(take: &mut Take, transcriber: &mut Transcriber) -> bool {
         return pause_preview(take, transcriber);
     }
     take.previewed_pause = false;
-    if take.segmenter.pending().len() < take.live_end + LIVE_EVERY {
+    if take.segmenter.pending().len() < take.live_end + LIVE_EVERY
+        || take.live_at.is_some_and(|at| at.elapsed() < LIVE_PACE)
+    {
         return false;
     }
+    take.live_at = Some(Instant::now());
     live_preview(take, transcriber)
 }
 
@@ -589,14 +603,21 @@ fn live_preview(take: &mut Take, transcriber: &mut Transcriber) -> bool {
         return false;
     };
     let at = seconds(take.decoded + start);
-    let words = words.into_iter().map(|word| Word {
-        start: word.start + at,
-        ..word
-    });
+    let edge = seconds(take.decoded + end) - LIVE_EDGE;
+    let words = words
+        .into_iter()
+        .map(|word| Word {
+            start: word.start + at,
+            ..word
+        })
+        .filter(|word| word.start < edge);
     match &mut take.live {
-        // The window starts partway into a word; joining past the overlap's
-        // edges leaves that word to the earlier decode.
-        Some(live) if start > 0 => join(&mut live.words, words, at, seconds(take.decoded + previous)),
+        Some(live) if start > 0 => join(
+            &mut live.words,
+            words,
+            at + LIVE_CONTEXT,
+            seconds(take.decoded + previous) - LIVE_EDGE,
+        ),
         _ => {
             take.live = Some(Live {
                 from: at,
