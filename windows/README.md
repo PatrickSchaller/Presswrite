@@ -84,7 +84,9 @@ The pickers follow your Windows light or dark mode (Settings › Personalization
 
 A dictation can run for up to 3 minutes. Long dictations are cut at natural pauses, and each section is transcribed in the background while you talk, so text arrives soon after you let go: whatever is left undecoded when you let go is what you wait for. Parakeet cuts at the first pause after 8 seconds (Whisper after 10). Decoded alone, a section would end with a period and the next would start with a capital, even if you only paused mid-sentence, so Parakeet decodes the last 4 seconds before each cut again with the next section and joins the two at a pause where both decodes had context.
 
-While you talk, the overlay shows your words so far. Each time you pause for a moment, what you've said since the last cut is decoded and the pill grows into a panel with your latest words. If you then let go without saying more, that decode is the last section, so the text lands almost at once (the log says `preview reused`). Set `live_preview = false` to keep just the pill.
+While you talk, the overlay shows your words about a second behind you. After each second of new audio, Presswrite decodes the latest five seconds and joins them to the words so far, so an update never costs more than a fraction of a second. When you pause for 0.3 s, it decodes everything since the last cut instead. If you then let go without saying more, that decode is the last section, so the text lands almost at once (the log says `preview reused`).
+
+By default the words show as captions: a fixed-size panel with two large lines, the newest brightest, under the meter. `overlay = "classic"` brings back the smaller panel that grows with your words, and `live_preview = false` keeps just the pill.
 
 The tray icon is cyan when ready, red while listening, amber while transcribing or loading, and grey if the model couldn't load. Windows 11 may tuck a new icon under the **^** arrow next to the clock. Drag it onto the taskbar to keep it in view. Right-click it for:
 
@@ -115,6 +117,7 @@ The `app` folder holds everything Presswrite needs, so you can move it anywhere.
 | `beam_size` | `5` | Whisper only. `1` is fastest. Higher values can fix a word or two. |
 | `vocabulary` | your work terms | `heard -> correct` fixes a recurring mistake. With Whisper, plain terms also help spelling. |
 | `live_preview` | `true` | Shows your words in the overlay while you talk, and reuses that work when you let go after a pause |
+| `overlay` | `"captions"` | How the preview looks: `"captions"` (two large lines) or `"classic"` (the panel that grows with your words) |
 | `insert` | `"paste"` | `"type"` types the text instead of pasting it, and never touches your clipboard. Remote desktops, terminals and dictations over 1,000 characters are still pasted. |
 | `restore_clipboard` | `true` | Puts what was on your clipboard back after pasting: text, images, files |
 | `smart_spacing` | `true` | Fits each dictation to the text around your cursor (see below) |
