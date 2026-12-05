@@ -733,14 +733,17 @@ pub struct Prepared {
 
 impl Prepared {
     /// Both hold the same speech, so they decode to the same words: `self`
-    /// is the same audio as `earlier` with only silence added after it.
-    /// Voice detection gives the same answers for the same audio, so the same
-    /// speech means nobody spoke in the added part. The margin after the last
-    /// word may be longer now, but it holds no words.
+    /// is the same audio as `earlier`, with more or less of the silence after
+    /// it. Voice detection gives the same answers for the same audio, so the
+    /// same speech means nobody spoke in the added part. The margin after the
+    /// last word may differ, but it holds no words.
     fn same_speech(&self, earlier: &Prepared) -> bool {
         match (&self.speech, &earlier.speech) {
             (Some(now), Some(then)) => {
-                now == then && self.samples.get(..earlier.samples.len()) == Some(&earlier.samples[..])
+                // A cut partway into the pause ends sooner, a later release
+                // later; either way only silence differs.
+                let shared = self.samples.len().min(earlier.samples.len());
+                now == then && self.samples[..shared] == earlier.samples[..shared]
             }
             _ => self.samples == earlier.samples,
         }
@@ -1007,6 +1010,8 @@ mod tests {
         // Let go after more silence: same speech, a longer margin.
         let silence = [speech.clone(), vec![0.0; 50]].concat();
         assert!(prepared(silence.clone(), Some(10..60)).same_speech(&preview));
+        // Cut partway into the pause, before the preview's end.
+        assert!(prepared(speech[..80].to_vec(), Some(10..60)).same_speech(&preview));
         // You spoke again.
         assert!(!prepared(silence.clone(), Some(10..130)).same_speech(&preview));
         // Different audio, as after a cut changed the overlap.
