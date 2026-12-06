@@ -28,12 +28,12 @@ fn regex(pattern: &str) -> Regex {
 
 static CORRECTION: LazyLock<Regex> = LazyLock::new(|| {
     regex(&format!(
-        r"(?i)\b(?:scratch that|strike that|make that|no[ ,]+wait|rather[ ,]+|sorry[ ,]+(?:I meant|no)|I meant)\b|[,—–]{H}*(?:actually|I mean)\b|[.!]{H}*(?:actually|I mean){H}*,"
+        r"(?i)\b(?:scratch that|strike that|make that|no[ ,]+wait|rather[ ,]+|sorry[ ,]+(?:I meant|no)|I meant)\b|[,—–]{H}*(?:actually|I mean)\b|[.!]{H}*(?:actually|I mean){H}*,|\bno[.,!]?{H}+I{H}+(?:meant|met)\b"
     ))
 });
 static CORRECTION_START: LazyLock<Regex> = LazyLock::new(|| {
     regex(&format!(
-        r"(?i)^{H}*(?:no[,{HC}]+wait|scratch that|strike that|make that|I mean(?:t)?|sorry[,{HC}]+make that|actually)\b"
+        r"(?i)^{H}*(?:no[,{HC}]+wait|scratch that|strike that|make that|I mean(?:t)?|no[.,!]?{H}+I{H}+(?:mean|meant|met)|sorry[,{HC}]+make that|actually)\b"
     ))
 });
 static HESITATION: LazyLock<Regex> = LazyLock::new(|| {
@@ -45,9 +45,10 @@ static NEGATIVE: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?i)\b(?:not|never|without|cannot|none|neither)\b|n['’]t\b"));
 /// A "no" that starts a correction isn't a negation the edit must keep. The
 /// Mac app lists "wait", "actually" and "scratch that"; "no, I meant" is
-/// added here, since that's how people most often correct themselves.
+/// added here, since that's how people most often correct themselves, with
+/// "I met", which is how Parakeet often hears "I meant" after "no".
 static RESTART_NO: LazyLock<Regex> = LazyLock::new(|| {
-    regex(r"(?i)\bno[ ,]+(?=(?:wait|actually|scratch that|I mean(?:t)?)\b)")
+    regex(r"(?i)\bno[ ,.!]+(?=(?:wait|actually|scratch that|I mean(?:t)?|I met)\b)")
 });
 static QUANTITY_CORRECTION: LazyLock<Regex> = LazyLock::new(|| {
     regex(&format!(
@@ -181,7 +182,8 @@ fn ordered_subset(edited: &[String], original: &[String]) -> bool {
 }
 
 /// Sentences as byte ranges, trimmed: each ends at ".", "!", "?" or "…"
-/// followed by a space or the end.
+/// followed by a space or the end. A pause can make "No." or "Wait." a
+/// sentence of its own; it stays with the sentence it starts.
 fn sentences(text: &str) -> Vec<std::ops::Range<usize>> {
     let mut ranges = Vec::new();
     let mut start = 0;
@@ -189,8 +191,16 @@ fn sentences(text: &str) -> Vec<std::ops::Range<usize>> {
     while let Some((index, c)) = chars.next() {
         let ends = matches!(c, '.' | '!' | '?' | '…')
             && chars.peek().is_none_or(|(_, next)| next.is_whitespace());
-        if ends || chars.peek().is_none() {
-            let end = index + c.len_utf8();
+        let end = index + c.len_utf8();
+        let bare_cue = ends
+            && ["no", "wait", "sorry", "no wait", "oops"].contains(
+            &text[start..end]
+                .trim()
+                .trim_end_matches(['.', '!', '?', '…', ','])
+                .to_lowercase()
+                .as_str(),
+        );
+        if (ends && !bare_cue) || chars.peek().is_none() {
             let piece = &text[start..end];
             let trimmed = piece.trim_start();
             let first = start + (piece.len() - trimmed.len());
@@ -449,6 +459,20 @@ mod tests {
         // What the model returned for this sentence on a Core Ultra 7.
         assert!(accepts("If you say things like Friday, it should fix it.", source));
         assert!(!accepts("If you say things like Friday, it should not fix it.", source));
+    }
+
+    #[test]
+    fn a_misheard_correction_across_sentences() {
+        // "Thursday, no, I meant Friday", as Parakeet heard it with pauses.
+        let source = "Let's meet next Thursday. No. I met Friday at noon.";
+        assert!(needs_model(source));
+        let text = format!("Hi there. {source} Thanks.");
+        let ranges: Vec<&str> = edit_ranges(&text).into_iter().map(|r| &text[r]).collect();
+        assert_eq!(ranges, [source]);
+        // What the model returned for it on a Core Ultra 7.
+        assert!(accepts("Let's meet Friday at noon.", source));
+        // "I met" alone is just a meeting.
+        assert!(!needs_model("I met Priya on Friday."));
     }
 
     #[test]
