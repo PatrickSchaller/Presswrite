@@ -2,18 +2,21 @@
 //! press → listen → release → transcribe → insert, with Escape to cancel.
 
 use super::audio::{self, Level, Microphone};
-use super::caret::{self, Reading};
+use super::caret::{self, Reading, Terms};
 use super::hook::Record;
 use super::insert::{self, Target};
 use super::overlay::Overlay;
 use super::picker::{Choice, Kind, Picker};
 use super::tray::{self, Item, Look, Tray};
-use super::util::{app_folder, config_path, inform, log, log_path, open, warn, wide};
+use super::util::{
+    app_folder, config_path, inform, learned_path, log, log_path, open, warn, wide,
+};
 use super::{AppEvent, EVENTS, MAIN_WINDOW, WM_APP_EVENT, hook};
 use presswrite::config::{Config, TEMPLATE, VAD_MODEL, set_value};
 use presswrite::engine::{self, Engine, MAX_SECONDS, Settings, Transcript};
 use presswrite::gesture::{Action, Gesture, Source};
 use presswrite::shortcut::{MouseShortcut, Shortcut};
+use presswrite::spelling;
 use presswrite::vocabulary::Vocabulary;
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
@@ -75,6 +78,8 @@ struct Take {
     clipboard: insert::Saved,
     /// The text around the cursor, read while you talk.
     field: Reading,
+    /// The names and terms on screen, read while you talk.
+    screen: Terms,
 }
 
 enum Model {
@@ -114,6 +119,44 @@ struct App {
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Your vocabulary setting, then the spellings learned from your fixes.
+fn vocabulary(config: &Config) -> Arc<Vocabulary> {
+    let learned = std::fs::read_to_string(learned_path()).unwrap_or_default();
+    let learned: Vec<&str> = learned
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect();
+    Arc::new(Vocabulary::new(&format!(
+        "{}\n{}",
+        config.vocabulary,
+        learned.join("\n")
+    )))
+}
+
+/// Adds "heard -> correct" to learned.txt, unless it's there already.
+fn learn(heard: &str, correct: &str) -> std::io::Result<bool> {
+    use std::io::Write;
+    let path = learned_path();
+    let line = format!("{heard} -> {correct}");
+    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    if existing.lines().any(|l| l.trim() == line) {
+        return Ok(false);
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)?;
+    if existing.is_empty() {
+        writeln!(
+            file,
+            "# Spellings Presswrite learned from your fixes, one \"heard -> correct\" per line.\n\
+             # Delete a line to forget it, or add your own."
+        )?;
+    }
+    writeln!(file, "{line}")?;
+    Ok(true)
 }
 
 /// Runs `f` with the app unless it's already in use further up the stack,
@@ -222,7 +265,7 @@ pub fn run() {
         window,
         instance,
         events,
-        vocabulary: Arc::new(Vocabulary::new(&config.vocabulary)),
+        vocabulary: vocabulary(&config),
         config,
         shortcut,
         mouse,
@@ -467,6 +510,18 @@ impl App {
                     self.overlay.flash(&message, if done { 900 } else { 3500 });
                 }
             }
+            AppEvent::Learned { heard, correct } => match learn(&heard, &correct) {
+                Ok(true) => {
+                    log("Learned a spelling from a fix");
+                    self.vocabulary = vocabulary(&self.config);
+                    if self.take.is_none() {
+                        self.overlay
+                            .flash(&format!("Learned · {heard} → {correct}"), 2500);
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => log(&format!("Couldn’t save a learned spelling: {error}")),
+            },
         }
         None
     }
@@ -539,6 +594,8 @@ impl App {
         self.level.store(0, Ordering::Relaxed);
         let clipboard = insert::save_clipboard(self.config.restore_clipboard);
         let field = caret::start(self.config.smart_spacing);
+        caret::stop_watching();
+        let screen = caret::screen(self.config.screen_spelling);
         match audio::start(
             id,
             &self.engine,
@@ -563,6 +620,7 @@ impl App {
                     released: None,
                     clipboard,
                     field,
+                    screen,
                 });
                 hook::arm_cancel(true);
                 unsafe { SetTimer(self.window, TIMER_LIMIT, (MAX_SECONDS * 1000) as u32, None) };
@@ -630,18 +688,29 @@ impl App {
             Ok(transcript) => {
                 take.phase = Phase::Inserting;
                 hook::arm_cancel(false);
+                // Whatever was read by now; the screen isn't worth a wait.
+                let text = match take.screen.get() {
+                    Some(terms) => spelling::respell(&transcript.text, terms),
+                    None => transcript.text.clone(),
+                };
+                if text != transcript.text {
+                    log("Spelled a word the way the screen does");
+                } else if self.config.screen_spelling && take.screen.get().is_none() {
+                    log("The screen wasn't read in time to check spellings");
+                }
                 insert::deliver(
                     id,
-                    transcript.text.clone(),
+                    text.clone(),
                     take.target,
                     take.clipboard.clone(),
                     take.field.clone(),
                     insert::Options {
                         types: self.config.types(),
                         trailing_space: self.config.trailing_space,
+                        learn: self.config.learn_fixes,
                     },
                 );
-                self.last_text = Some(transcript.text);
+                self.last_text = Some(text);
             }
             Err(error) => {
                 self.end_take(false);
@@ -823,7 +892,7 @@ impl App {
         hook::set_mouse_shortcut(mouse.clone());
         self.gesture.reset();
         self.pending = None;
-        self.vocabulary = Arc::new(Vocabulary::new(&config.vocabulary));
+        self.vocabulary = vocabulary(&config);
         self.shortcut = shortcut;
         self.mouse = mouse;
         self.config = config;

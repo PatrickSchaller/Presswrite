@@ -122,6 +122,8 @@ The `app` folder holds everything Presswrite needs, so you can move it anywhere.
 | `restore_clipboard` | `true` | Puts what was on your clipboard back after pasting: text, images, files |
 | `smart_spacing` | `true` | Fits each dictation to the text around your cursor (see below) |
 | `natural_cleanup` | `true` | Applies spoken corrections like "Thursday, no, I meant Friday" with a small local model (see below) |
+| `screen_spelling` | `true` | Spells names and terms the way the window you're dictating into does (see below) |
+| `learn_fixes` | `true` | Learns a name you fix by hand right after a dictation, into `learned.txt` (see below) |
 | `trailing_space` | `true` | Adds a space so the next dictation doesn't run into this one, where the text after the cursor isn't known |
 
 ### Models
@@ -158,6 +160,12 @@ Windows keeps normal apps from seeing keys typed into an app running as administ
 With `natural_cleanup` on, Presswrite applies the corrections you make out loud: "next Thursday, no, I meant Friday", "send 18 invoices, sorry, make that 28", "scratch that". It works the way the Mac app does. Only the sentences with a correction cue or a stutter go to OpenWhispr Cleanup 0.8B, a small model that runs on your PC, so most dictations never wait for it. Its edit is kept only if it adds no new words, keeps your words in order and keeps every "not" and "never"; otherwise the text goes in as you said it. The log says `cleaned up` when it changed something.
 
 The model runs in `cleanup\presswrite-cleanup.exe`, built from the Mac app's `Sources/CleanupHelper.cpp` against llama.cpp. It starts loading when you press the shortcut, answers in under a second on a recent laptop, and quits after 90 seconds unused to free its memory (about 1 GB). Turn it off with `natural_cleanup = false` to compare. `presswrite-transcribe --polish "some text"` runs just the cleanup.
+
+## Spelling from your screen, and from your fixes
+
+With `screen_spelling` on, Presswrite reads the window you're dictating into while you talk, through UI Automation, the interface screen readers use. It keeps only distinctive words: ones with inner capitals or digits, like TraceGains, NavAPI or SCS2, and names in the middle of a sentence, like "ask Priya". A word you said that sounds like one of them is written the way the screen has it: "clawed" becomes Claude when Claude is on screen, "Trace Gains" becomes TraceGains, "github" becomes GitHub. Password fields are skipped, nothing read is saved or sent anywhere, and the log says `Spelled a word the way the screen does` when it changed one. The match is by sound, so a common word that sounds like a name on screen, like "cloud" with Claude showing, can be respelled too.
+
+With `learn_fixes` on, Presswrite watches a dictation for 30 seconds after it goes in. If you change one to three words in it to a name or term that sounds like them, like "clawed" to Claude, it adds `clawed -> Claude` to `learned.txt` beside your settings, and the overlay shows `Learned · clawed → Claude`. From then on it's fixed like your `vocabulary` setting. Ordinary fixes, like "their" to "they're", and rewording aren't learned. Delete a line in `learned.txt` to forget it. Both need an app that shares its text with screen readers, as `smart_spacing` does.
 
 ## If something's not right
 
@@ -199,13 +207,14 @@ Whisper always encodes a 30-second window, so a 3-second phrase would cost as mu
 | `src/vocabulary.rs` | `heard -> correct` fixes, and spelling hints for Whisper | `WorkVocabulary.swift` |
 | `src/cleanup.rs` | Removes fillers, fixes repeats and corrections | `Cleanup.swift` |
 | `src/natural.rs` | Spoken corrections: picks the sentences, checks the model's edit, and runs the helper | `NaturalCleanup.swift`, `CleanupWorker.swift` |
+| `src/spelling.rs` | Picks the names and terms on screen, respells what sounds like them, and decides what a fix teaches | |
 | `src/text.rs` | Fits a dictation to the text around the cursor; trims the preview | |
 | `src/resample.rs` | Microphone rate to 16 kHz | AVAudioConverter |
 | `src/config.rs`, `src/shortcut.rs` | Settings file and shortcut parsing | Settings window |
 | `src/win/hook.rs` | Global shortcut through a low-level keyboard hook | `HotKey.swift` |
 | `src/win/audio.rs` | Microphone through WASAPI (`cpal`) | `MicrophoneCapture.swift` |
 | `src/win/insert.rs` | Clipboard and Ctrl+V (or typing) into the focused app, and putting the clipboard back | `Insertion.swift` |
-| `src/win/caret.rs` | Reads the text around the cursor through UI Automation | |
+| `src/win/caret.rs` | Reads the text around the cursor and the words on screen through UI Automation, and watches a dictation for fixes | |
 | `src/win/overlay.rs`, `src/win/tray.rs` | The floating status pill and tray icon | `Indicator.swift` |
 | `src/win/app.rs` | Ties it together on the UI thread | `App.swift` |
 

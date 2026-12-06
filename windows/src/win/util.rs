@@ -40,6 +40,11 @@ pub fn config_path() -> PathBuf {
     data_folder().join("config.toml")
 }
 
+/// Spellings learned from your fixes, one "heard -> correct" per line.
+pub fn learned_path() -> PathBuf {
+    data_folder().join("learned.txt")
+}
+
 pub fn log_path() -> PathBuf {
     data_folder().join("presswrite.log")
 }

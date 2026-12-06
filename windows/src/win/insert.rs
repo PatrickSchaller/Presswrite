@@ -140,6 +140,8 @@ pub struct Options {
     /// `insert = "type"`: type the text where that works, instead of pasting.
     pub types: bool,
     pub trailing_space: bool,
+    /// `learn_fixes`: watch the text after it goes in, to learn a name you fix.
+    pub learn: bool,
 }
 
 /// Inserts on a background thread and reports back with `AppEvent::Delivered`
@@ -155,6 +157,11 @@ pub fn deliver(
 ) {
     std::thread::spawn(move || {
         let message = insert(id, &text, target, &saved, &field, &options);
+        if options.learn && (message == "Inserted" || message == "Typed") {
+            // The text as it went in, fitted the same way `insert` did.
+            let context = caret::wait(&field, Duration::ZERO).context;
+            caret::watch(id, fit(&text, context.as_ref(), options.trailing_space));
+        }
         post(AppEvent::Delivered {
             id,
             message,

@@ -83,6 +83,16 @@ smart_spacing = true
 # if the model's edit adds a word or drops a "not".
 natural_cleanup = true
 
+# Spell names and terms the way your screen does: while you talk, Presswrite reads the window
+# you're dictating into, and a word that sounds like a name or term there, like "clawed" with
+# Claude on screen, is written that way. What it reads stays in memory and is never saved.
+screen_spelling = true
+
+# When you fix a name or term in a dictation within 30 seconds, like "clawed" to Claude,
+# remember it for next time. Learned spellings are in learned.txt beside this file; delete a
+# line there to forget one.
+learn_fixes = true
+
 # Add a space after each dictation so the next one doesn't run into it.
 trailing_space = true
 "#;
@@ -103,6 +113,8 @@ pub struct Config {
     pub restore_clipboard: bool,
     pub smart_spacing: bool,
     pub natural_cleanup: bool,
+    pub screen_spelling: bool,
+    pub learn_fixes: bool,
     pub trailing_space: bool,
 }
 
@@ -125,6 +137,8 @@ impl Default for Config {
             restore_clipboard: true,
             smart_spacing: true,
             natural_cleanup: true,
+            screen_spelling: true,
+            learn_fixes: true,
             trailing_space: true,
         }
     }
