@@ -7,6 +7,16 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_MODEL: &str = "parakeet-tdt-0.6b-v2-int8";
 /// Silero voice detection, in the models folder.
 pub const VAD_MODEL: &str = "silero_vad_v4.onnx";
+/// OpenWhispr Cleanup 0.8B, the natural cleanup model, in the models folder.
+pub const CLEANUP_MODEL: &str = "openwhispr-cleanup-0.8b-v1-Q8_0.gguf";
+
+/// The natural cleanup helper, beside its llama.cpp DLLs, and its model.
+pub fn cleanup_files(app_folder: &Path) -> (PathBuf, PathBuf) {
+    (
+        app_folder.join("cleanup").join("presswrite-cleanup.exe"),
+        app_folder.join("models").join(CLEANUP_MODEL),
+    )
+}
 
 pub const TEMPLATE: &str = r#"# Presswrite settings. Save this file, then choose "Reload Settings" from the tray menu.
 
@@ -68,6 +78,11 @@ restore_clipboard = true
 # when more of the sentence follows. Works in apps that share their text with screen readers.
 smart_spacing = true
 
+# Apply spoken corrections, like "Thursday, no, I meant Friday" or "scratch that", with a small
+# model on this PC. It runs only when you correct yourself, and the text goes in as you said it
+# if the model's edit adds a word or drops a "not".
+natural_cleanup = true
+
 # Add a space after each dictation so the next one doesn't run into it.
 trailing_space = true
 "#;
@@ -87,6 +102,7 @@ pub struct Config {
     pub insert: String,
     pub restore_clipboard: bool,
     pub smart_spacing: bool,
+    pub natural_cleanup: bool,
     pub trailing_space: bool,
 }
 
@@ -108,6 +124,7 @@ impl Default for Config {
             insert: "paste".into(),
             restore_clipboard: true,
             smart_spacing: true,
+            natural_cleanup: true,
             trailing_space: true,
         }
     }

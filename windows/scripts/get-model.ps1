@@ -6,7 +6,8 @@ Downloads a speech model and the voice detection model, and checks their SHA-256
 Presswrite looks for models in a "models" folder next to presswrite.exe.
 By default this saves to app\models, next to the app that build.ps1 makes.
 Every run also gets silero_vad_v4.onnx (2 MB), which finds where speech
-starts and ends.
+starts and ends, and the natural cleanup model (812 MB), which applies
+spoken corrections.
 
 .EXAMPLE
 .\scripts\get-model.ps1
@@ -52,6 +53,9 @@ $files = @(if ($whisper.ContainsKey($Model)) {
 })
 # Silero VAD v4 (MIT), which finds where speech starts and ends.
 $files += @{ Path = 'silero_vad_v4.onnx'; Url = 'https://raw.githubusercontent.com/snakers4/silero-vad/v4.0/files/silero_vad.onnx'; Sha256 = 'a35ebf52fd3ce5f1469b2a36158dba761bc47b973ea3382b3186ca15b1f5af28' }
+# OpenWhispr Cleanup 0.8B (Apache-2.0), which applies spoken corrections
+# ("natural_cleanup" in the settings). The same file the Mac app bundles.
+$files += @{ Path = 'openwhispr-cleanup-0.8b-v1-Q8_0.gguf'; Url = 'https://huggingface.co/OpenWhispr/openwhispr-cleanup-0.8b-GGUF/resolve/45dc9070e12d4f5e5baf176180062b930804f154/openwhispr-cleanup-0.8b-v1-Q8_0.gguf'; Sha256 = '6a243402b9b85258f8e3f0dfcd93fd3b13120950d08e7197f7191c24484ed7bf' }
 
 if (-not $Destination) {
     $Destination = Join-Path (Split-Path $PSScriptRoot -Parent) 'app\models'

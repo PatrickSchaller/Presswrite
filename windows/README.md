@@ -121,6 +121,7 @@ The `app` folder holds everything Presswrite needs, so you can move it anywhere.
 | `insert` | `"paste"` | `"type"` types the text instead of pasting it, and never touches your clipboard. Remote desktops, terminals and dictations over 1,000 characters are still pasted. |
 | `restore_clipboard` | `true` | Puts what was on your clipboard back after pasting: text, images, files |
 | `smart_spacing` | `true` | Fits each dictation to the text around your cursor (see below) |
+| `natural_cleanup` | `true` | Applies spoken corrections like "Thursday, no, I meant Friday" with a small local model (see below) |
 | `trailing_space` | `true` | Adds a space so the next dictation doesn't run into this one, where the text after the cursor isn't known |
 
 ### Models
@@ -151,6 +152,12 @@ Sometimes the text is copied instead of pasted. The overlay tells you which case
 **Typed** instead of **Inserted** means `insert = "type"` typed the text.
 
 Windows keeps normal apps from seeing keys typed into an app running as administrator. While one is in front, the shortcut goes to that app and Presswrite doesn't hear it. To dictate into admin apps, run Presswrite as administrator too.
+
+## Spoken corrections
+
+With `natural_cleanup` on, Presswrite applies the corrections you make out loud: "next Thursday, no, I meant Friday", "send 18 invoices, sorry, make that 28", "scratch that". It works the way the Mac app does. Only the sentences with a correction cue or a stutter go to OpenWhispr Cleanup 0.8B, a small model that runs on your PC, so most dictations never wait for it. Its edit is kept only if it adds no new words, keeps your words in order and keeps every "not" and "never"; otherwise the text goes in as you said it. The log says `cleaned up` when it changed something.
+
+The model runs in `cleanup\presswrite-cleanup.exe`, built from the Mac app's `Sources/CleanupHelper.cpp` against llama.cpp. It starts loading when you press the shortcut, answers in under a second on a recent laptop, and quits after 90 seconds unused to free its memory (about 1 GB). Turn it off with `natural_cleanup = false` to compare. `presswrite-transcribe --polish "some text"` runs just the cleanup.
 
 ## If something's not right
 
@@ -191,6 +198,7 @@ Whisper always encodes a 30-second window, so a 3-second phrase would cost as mu
 | `src/gesture.rs` | Hold, tap, double-tap | `DictationGesture.swift` |
 | `src/vocabulary.rs` | `heard -> correct` fixes, and spelling hints for Whisper | `WorkVocabulary.swift` |
 | `src/cleanup.rs` | Removes fillers, fixes repeats and corrections | `Cleanup.swift` |
+| `src/natural.rs` | Spoken corrections: picks the sentences, checks the model's edit, and runs the helper | `NaturalCleanup.swift`, `CleanupWorker.swift` |
 | `src/text.rs` | Fits a dictation to the text around the cursor; trims the preview | |
 | `src/resample.rs` | Microphone rate to 16 kHz | AVAudioConverter |
 | `src/config.rs`, `src/shortcut.rs` | Settings file and shortcut parsing | Settings window |
@@ -211,13 +219,10 @@ Everything outside `src/win` is plain Rust with tests. On any OS, `cargo test --
 
 The GitHub Actions workflow in `.github/workflows/windows.yml` runs the build, the tests, and this script on a Windows machine whenever something under `windows/` changes. It has no GPU, so speech runs on the CPU there.
 
-## Not ported yet
-
-- Natural Cleanup, the optional local LLM rewrite.
-
 ## Credits
 
 - [Parakeet TDT 0.6B v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) by NVIDIA, licensed [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/), in the ONNX conversion by [istupakov](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx).
 - [Silero VAD](https://github.com/snakers4/silero-vad) v4, MIT license.
 - [transcribe-rs](https://github.com/cjpais/transcribe-rs) from the [Handy](https://github.com/cjpais/Handy) dictation app, MIT license, which runs both through [ONNX Runtime](https://onnxruntime.ai).
 - [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and OpenAI's Whisper models, MIT license.
+- [llama.cpp](https://github.com/ggml-org/llama.cpp), MIT license, and [OpenWhispr Cleanup 0.8B](https://huggingface.co/OpenWhispr/openwhispr-cleanup-0.8b-GGUF), Apache-2.0, a fine-tune of Qwen3.5-0.8B. Their notices are in the `Notices` folder.

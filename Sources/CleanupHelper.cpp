@@ -7,6 +7,13 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+
+#include "ggml-backend.h"
+#endif
+
 namespace {
 constexpr uint32_t max_message = 4096;
 constexpr int32_t max_output_tokens = 512;
@@ -46,6 +53,13 @@ std::string complete(llama_context *context, const llama_vocab *vocab, const std
 
 int main(int argc, const char **argv) {
     if (argc != 3) return 1;
+#ifdef _WIN32
+    // The pipes carry binary lengths, which text mode would alter.
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+    // The Windows release keeps its CPU code in DLLs beside the helper.
+    ggml_backend_load_all();
+#endif
     llama_backend_init();
     auto model_params = llama_model_default_params();
 #if defined(__x86_64__)

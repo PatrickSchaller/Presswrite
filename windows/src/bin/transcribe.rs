@@ -9,9 +9,11 @@
 //! stderr; `--no-preview` turns it off.
 //! `--full-window` turns off Whisper's shortened window for short phrases, and
 //! `--no-vad` turns off Silero voice detection, to compare.
+//! `--clean-up` applies spoken corrections with the natural cleanup model.
+//! `--polish TEXT` runs only that cleanup on TEXT, without a WAV file.
 //! Whisper's own log, including whether it found the GPU, goes to stderr.
 
-use presswrite::config::{DEFAULT_MODEL, VAD_MODEL, resolve_model};
+use presswrite::config::{DEFAULT_MODEL, VAD_MODEL, cleanup_files, resolve_model};
 use presswrite::engine::{Engine, Event, Settings};
 use presswrite::vocabulary::{DEFAULTS, Vocabulary};
 use std::path::PathBuf;
@@ -34,6 +36,7 @@ fn run() -> Result<(), String> {
     let (mut use_gpu, mut beam_size, mut raw, mut realtime) = (true, 5, false, false);
     let (mut full_window, mut vad, mut preview) = (false, true, true);
     let mut pause = 0.0f64;
+    let (mut clean_up, mut polish) = (false, None::<String>);
     let mut vocabulary = DEFAULTS.to_string();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -51,6 +54,8 @@ fn run() -> Result<(), String> {
             "--full-window" => full_window = true,
             "--no-vad" => vad = false,
             "--no-preview" => preview = false,
+            "--clean-up" => clean_up = true,
+            "--polish" => polish = Some(args.next().ok_or("--polish needs text")?),
             "--pause" => {
                 pause = args
                     .next()
@@ -59,7 +64,8 @@ fn run() -> Result<(), String> {
             }
             "-h" | "--help" => {
                 println!(
-                    "presswrite-transcribe <file.wav> [--model PATH] [--cpu] [--beam N] [--full-window] [--no-vad] [--vocabulary TEXT] [--raw] [--realtime] [--pause SECONDS] [--no-preview]"
+                    "presswrite-transcribe <file.wav> [--model PATH] [--cpu] [--beam N] [--full-window] [--no-vad] [--vocabulary TEXT] [--raw] [--realtime] [--pause SECONDS] [--no-preview] [--clean-up]
+       presswrite-transcribe --polish TEXT"
                 );
                 return Ok(());
             }
@@ -67,11 +73,14 @@ fn run() -> Result<(), String> {
             _ => return Err(format!("Unknown argument {arg}. Try --help.")),
         }
     }
-    let wav = wav.ok_or("Pass a WAV file. Try --help.")?;
     let app_folder = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(PathBuf::from))
         .unwrap_or_default();
+    if let Some(text) = polish {
+        return polish_text(&text, &app_folder);
+    }
+    let wav = wav.ok_or("Pass a WAV file. Try --help.")?;
     let model = model.unwrap_or_else(|| resolve_model(DEFAULT_MODEL, &app_folder));
 
     let (samples, rate) = read_wav(&wav)?;
@@ -87,6 +96,7 @@ fn run() -> Result<(), String> {
         beam_size,
         full_window,
         vad: vad.then(|| app_folder.join("models").join(VAD_MODEL)),
+        cleanup: clean_up.then(|| cleanup_files(&app_folder)),
     });
     match received.recv().map_err(|e| e.to_string())? {
         Event::Loaded { seconds, summary } => {
@@ -141,6 +151,42 @@ fn run() -> Result<(), String> {
         } else {
             ""
         }
+    );
+    if transcript.polished {
+        eprintln!("cleaned up a spoken correction");
+    }
+    Ok(())
+}
+
+/// Natural cleanup alone: prints the cleaned-up text, and on stderr how long
+/// loading the model and the cleanup took.
+fn polish_text(text: &str, app_folder: &std::path::Path) -> Result<(), String> {
+    let (helper, model) = cleanup_files(app_folder);
+    for file in [&helper, &model] {
+        if !file.is_file() {
+            return Err(format!("Natural cleanup needs {}", file.display()));
+        }
+    }
+    let light = presswrite::cleanup::light(text);
+    let mut worker = presswrite::natural::Worker::new(helper, model);
+    let started = Instant::now();
+    // Load the model first, so the timing below is what a dictation waits.
+    if !worker.ready(started + Duration::from_secs(60)) {
+        return Err("The natural cleanup helper didn't start. Run it by hand to see why.".into());
+    }
+    let loaded = started.elapsed();
+    let started = Instant::now();
+    let cleaned = if presswrite::natural::needs_model(&light) {
+        presswrite::natural::polish(&light, |prompt, deadline| worker.complete(prompt, deadline))
+    } else {
+        light.clone()
+    };
+    println!("{cleaned}");
+    eprintln!(
+        "model loaded in {:.2} s · cleanup {:.2} s{}",
+        loaded.as_secs_f64(),
+        started.elapsed().as_secs_f64(),
+        if cleaned != light { " · changed" } else { "" }
     );
     Ok(())
 }

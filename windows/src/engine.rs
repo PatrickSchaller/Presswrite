@@ -7,13 +7,14 @@
 //! `Sources/Transcription.swift`.
 
 use crate::cleanup;
+use crate::natural;
 use crate::resample::Resampler;
 use crate::segmenter::{self, PauseSegmenter, SAMPLE_RATE};
 use crate::vocabulary::Vocabulary;
 use std::ffi::{CStr, c_char, c_void};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use transcribe_rs::onnx::Quantization;
@@ -83,6 +84,9 @@ pub struct Settings {
     /// Silero's voice detection model. Without it, a loudness check decides
     /// whether there's speech, and silence isn't trimmed.
     pub vad: Option<PathBuf>,
+    /// The natural cleanup helper and its model, to apply spoken
+    /// self-corrections. None leaves them as said.
+    pub cleanup: Option<(PathBuf, PathBuf)>,
 }
 
 #[derive(Debug)]
@@ -118,6 +122,8 @@ pub struct Transcript {
     /// The last section had already been decoded for the preview during a
     /// pause before you let go, so nothing was left to decode.
     pub reused_preview: bool,
+    /// Natural cleanup changed the text: a spoken correction was applied.
+    pub polished: bool,
 }
 
 enum Command {
@@ -337,10 +343,26 @@ fn run(receiver: Receiver<Command>, events: impl Fn(Event)) {
     let mut load_error = String::from("The speech model hasn’t loaded yet.");
     let mut take: Option<Take> = None;
     let mut converted = Vec::new();
+    let mut editor: Option<natural::Worker> = None;
 
-    for command in receiver {
+    loop {
+        let command = match receiver.recv_timeout(natural::IDLE) {
+            Ok(command) => command,
+            Err(RecvTimeoutError::Timeout) => {
+                // Unused for a while: free the cleanup model's memory.
+                if let Some(editor) = editor.as_mut() {
+                    editor.shutdown();
+                }
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
         match command {
             Command::Load(settings) => {
+                editor = settings
+                    .cleanup
+                    .clone()
+                    .map(|(helper, model)| natural::Worker::new(helper, model));
                 let started = Instant::now();
                 transcriber = None; // Free the old model before loading another.
                 match Transcriber::load(&settings) {
@@ -364,6 +386,10 @@ fn run(receiver: Receiver<Command>, events: impl Fn(Event)) {
                 cancel,
                 preview,
             } => {
+                // Load the cleanup model while you talk, so it's ready when you let go.
+                if let Some(editor) = editor.as_mut() {
+                    editor.warm();
+                }
                 take = Some(Take {
                     id,
                     resampler: Resampler::new(input_rate, SAMPLE_RATE as u32),
@@ -432,7 +458,16 @@ fn run(receiver: Receiver<Command>, events: impl Fn(Event)) {
                     Some(error) => Err(error),
                     None => {
                         let raw = raw_text(&current.texts, &current.words);
-                        let text = cleanup::light(&current.vocabulary.apply(&raw));
+                        let light = cleanup::light(&current.vocabulary.apply(&raw));
+                        let text = match editor.as_mut() {
+                            Some(editor) if natural::needs_model(&light) => {
+                                natural::polish(&light, |prompt, deadline| {
+                                    editor.complete(prompt, deadline)
+                                })
+                            }
+                            _ => light.clone(),
+                        };
+                        let polished = text != light;
                         Ok(Transcript {
                             raw,
                             text,
@@ -445,6 +480,7 @@ fn run(receiver: Receiver<Command>, events: impl Fn(Event)) {
                             audio_seconds: current.accepted as f64 / SAMPLE_RATE as f64,
                             release_to_text: released.elapsed(),
                             reused_preview: current.reused,
+                            polished,
                         })
                     }
                 };
