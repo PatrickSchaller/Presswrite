@@ -467,6 +467,7 @@ fn run(receiver: Receiver<Command>, events: impl Fn(Event)) {
                             }
                             _ => light.clone(),
                         };
+                        let polished = text != light;
                         Ok(Transcript {
                             raw,
                             text,
@@ -479,7 +480,7 @@ fn run(receiver: Receiver<Command>, events: impl Fn(Event)) {
                             audio_seconds: current.accepted as f64 / SAMPLE_RATE as f64,
                             release_to_text: released.elapsed(),
                             reused_preview: current.reused,
-                            polished: text != light,
+                            polished,
                         })
                     }
                 };
