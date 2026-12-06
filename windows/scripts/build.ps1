@@ -89,6 +89,9 @@ foreach ($pdb in 'presswrite.pdb', 'presswrite_transcribe.pdb') {
     if (Test-Path $path) { Copy-Item -Force $path $app }
 }
 
+# The natural cleanup helper: the Mac's CleanupHelper.cpp with llama.cpp.
+& (Join-Path $PSScriptRoot 'build-cleanup.ps1') -App $app
+
 & (Join-Path $PSScriptRoot 'get-model.ps1')
 
 Write-Host ''

@@ -12,6 +12,8 @@ on:
       - '**'
     paths:
       - 'windows/**'
+      - 'Sources/CleanupHelper.cpp'
+      - 'Notices/**'
       - '.github/workflows/windows.yml'
     # A tag like windows-v0.1.0 also publishes a GitHub release with the
     # installer. It must match the version in windows/Cargo.toml.
@@ -90,6 +92,7 @@ jobs:
             windows/app/*.exe
             windows/app/*.dll
             windows/app/*.pdb
+            windows/app/cleanup/*
             windows/scripts/get-model.ps1
             windows/README.md
           if-no-files-found: error
@@ -106,6 +109,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "presswrite-transcribe failed with exit code $LASTEXITCODE" }
           Write-Host $text
           if ($text -notmatch 'fellow Americans') { throw 'Unexpected transcript' }
+
+      # The Mac's local cleanup model, through the helper built from its source.
+      - name: Natural cleanup applies a spoken correction and leaves other text alone
+        run: |
+          $text = .\app\presswrite-transcribe.exe --polish 'If you say things like next Thursday, no, I meant Friday, it should fix it.'
+          if ($LASTEXITCODE -ne 0) { throw "presswrite-transcribe --polish failed with exit code $LASTEXITCODE" }
+          Write-Host $text
+          if ($text -match 'Thursday' -or $text -notmatch 'Friday') { throw 'The correction was not applied' }
+          $plain = .\app\presswrite-transcribe.exe --polish 'Bring the draft on Thursday.'
+          if ($LASTEXITCODE -ne 0) { throw "presswrite-transcribe --polish failed with exit code $LASTEXITCODE" }
+          if ($plain -ne 'Bring the draft on Thursday.') { throw "Text without a correction changed: $plain" }
 
       # As if you stop talking, pause, then let go: the last section was
       # decoded for the live preview during the pause, so it's reused.
@@ -161,6 +175,10 @@ jobs:
             Get-Content "$env:RUNNER_TEMP\setup.log" | Select-Object -Last 40
             throw 'The installer did not put the model in place'
           }
+          $fixed = & "$dir\presswrite-transcribe.exe" --polish 'Send 18 invoices. Sorry, make that 28 and keep the draft.'
+          if ($LASTEXITCODE -ne 0) { throw "Natural cleanup failed from the install (exit code $LASTEXITCODE)" }
+          Write-Host $fixed
+          if ($fixed -match '18') { throw 'Natural cleanup did not apply the correction from the install' }
           $text = & "$dir\presswrite-transcribe.exe" "$env:RUNNER_TEMP\jfk.wav"
           if ($LASTEXITCODE -ne 0) { throw "presswrite-transcribe failed with exit code $LASTEXITCODE" }
           Write-Host $text

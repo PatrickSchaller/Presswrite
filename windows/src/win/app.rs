@@ -607,7 +607,7 @@ impl App {
         };
         match &result {
             Ok(t) => log(&format!(
-                "Transcribed {:.1} s of audio · {}/{} sections ready on release · {:.2} s from release to text · {} characters{}",
+                "Transcribed {:.1} s of audio · {}/{} sections ready on release · {:.2} s from release to text · {} characters{}{}",
                 t.audio_seconds,
                 t.ready_on_release,
                 t.sections,
@@ -617,7 +617,8 @@ impl App {
                     " · preview reused"
                 } else {
                     ""
-                }
+                },
+                if t.polished { " · cleaned up" } else { "" }
             )),
             Err(error) => log(&format!("Transcription failed: {error}")),
         }
@@ -667,6 +668,10 @@ impl App {
             beam_size: self.config.beam_size.clamp(1, 8),
             full_window: false,
             vad: Some(app_folder().join("models").join(VAD_MODEL)),
+            cleanup: self
+                .config
+                .natural_cleanup
+                .then(|| presswrite::config::cleanup_files(&app_folder())),
         };
         if self.loaded.as_ref() == Some(&settings) {
             return;

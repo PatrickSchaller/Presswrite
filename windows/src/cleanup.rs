@@ -2,7 +2,7 @@
 //!
 //! Removes hesitation sounds, collapses an adjacent repeated "and"/"the", and
 //! applies explicit weekday corrections such as "Tuesday. Actually, make that
-//! Thursday." The Mac app's optional local LLM pass is not ported yet.
+//! Thursday." Corrections that need understanding go to `natural.rs`.
 
 use crate::vocabulary::{H, HC};
 use fancy_regex::Regex;

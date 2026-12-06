@@ -8,6 +8,7 @@ pub mod cleanup;
 pub mod config;
 pub mod engine;
 pub mod gesture;
+pub mod natural;
 pub mod resample;
 pub mod segmenter;
 pub mod shortcut;
