@@ -1,6 +1,6 @@
 [package]
 name = "presswrite"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 description = "Offline hold-to-talk dictation for Windows"
 license = "MIT"
@@ -42,6 +42,7 @@ toml = "1"
 cpal = "0.18"
 # UI Automation, to read the text around the cursor. Already built for cpal.
 windows = { version = "0.62", features = [
+    "Win32_Foundation",
     "Win32_System_Com",
     "Win32_System_Ole",
     "Win32_System_Variant",

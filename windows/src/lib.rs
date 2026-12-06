@@ -12,5 +12,6 @@ pub mod natural;
 pub mod resample;
 pub mod segmenter;
 pub mod shortcut;
+pub mod spelling;
 pub mod text;
 pub mod vocabulary;

@@ -9,6 +9,8 @@
 //! - speech: Whisper on its own thread (`presswrite::engine`)
 //! - a short-lived thread per paste, so waiting never blocks the UI, and one
 //!   that reads the text around the cursor while you talk (`insert`, `caret`)
+//! - one that reads the words on screen while you talk, and one that watches
+//!   a dictation for a fix after it goes in (`caret`)
 //!
 //! Other threads talk to the main thread with `post`, which queues an
 //! `AppEvent` and wakes the message loop.
@@ -57,6 +59,11 @@ pub enum AppEvent {
         message: String,
         /// When the text was pasted, typed or copied.
         at: std::time::Instant,
+    },
+    /// A fix you made to a dictation, to add to the learned spellings.
+    Learned {
+        heard: String,
+        correct: String,
     },
 }
 
