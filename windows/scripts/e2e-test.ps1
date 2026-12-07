@@ -260,11 +260,11 @@ try {
     $screen = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     # The panel opens in the corner nearest the pointer, as by the clock.
     [E2E.User32]::SetCursorPos($screen.Right - 40, $screen.Bottom - 10) | Out-Null
-    $main = [E2E.User32]::FindWindow('PresswriteMain', $null)
+    $main = [E2E.User32]::FindWindow('PresswriteMain', [NullString]::Value)
     # The tray icon's left click: WM_APP + 2 with WM_LBUTTONUP.
     [E2E.User32]::PostMessage($main, 0x8002, [IntPtr]1, [IntPtr]0x202) | Out-Null
-    Wait-Until { [E2E.User32]::FindWindow('PresswriteSettings', $null) -ne [IntPtr]::Zero } 5 'the settings panel'
-    $panel = [E2E.User32]::FindWindow('PresswriteSettings', $null)
+    Wait-Until { [E2E.User32]::FindWindow('PresswriteSettings', [NullString]::Value) -ne [IntPtr]::Zero } 5 'the settings panel'
+    $panel = [E2E.User32]::FindWindow('PresswriteSettings', [NullString]::Value)
     Start-Sleep -Milliseconds 500
     if ($PanelScreenshot) { Save-Screen $PanelScreenshot }
     $frame = New-Object E2E.User32+RECT
@@ -280,7 +280,7 @@ try {
     Wait-Until { (Get-Content -Raw $settings) -match '(?m)^live_preview = false' } 5 'live_preview = false in the settings file'
     Wait-Until { (Log-Count 'Set live_preview to false') -ge 1 } 5 'the change in the log'
     Key $ESCAPE; Key $ESCAPE -Up
-    Wait-Until { [E2E.User32]::FindWindow('PresswriteSettings', $null) -eq [IntPtr]::Zero } 5 'the panel to close'
+    Wait-Until { [E2E.User32]::FindWindow('PresswriteSettings', [NullString]::Value) -eq [IntPtr]::Zero } 5 'the panel to close'
 
     Write-Host ''
     Write-Host 'PASSED. The text box holds:'
