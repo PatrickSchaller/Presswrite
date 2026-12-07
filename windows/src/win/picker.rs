@@ -115,7 +115,7 @@ thread_local! {
 }
 
 /// Whether Windows is set to dark mode for apps.
-fn dark_mode() -> bool {
+pub fn dark_mode() -> bool {
     let mut light: u32 = 1;
     let mut size = std::mem::size_of::<u32>() as u32;
     let status = unsafe {

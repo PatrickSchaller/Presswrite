@@ -8,7 +8,8 @@ land in a text box.
 Covers hold-to-talk, the clipboard being restored, a quick tap being thrown
 away, Escape cancelling, double-tap hands-free mode, holding a side mouse
 button with an image on the clipboard, and typing instead of pasting
-(insert = "type"), which must leave the clipboard alone.
+(insert = "type"), which must leave the clipboard alone, and switching a
+setting off in the settings panel.
 
 Presswrite runs with its own settings and log in a temporary folder, so yours
 aren't touched. Quit Presswrite first if it's running. Don't use the keyboard
@@ -27,7 +28,9 @@ param(
     # How long to hold the shortcut. Make it a little longer than the WAV.
     [double] $HoldSeconds = 12,
     # Saves a picture of the screen here while the live preview is showing.
-    [string] $Screenshot
+    [string] $Screenshot,
+    # Saves a picture of the screen here with the settings panel open.
+    [string] $PanelScreenshot
 )
 
 $ErrorActionPreference = 'Stop'
@@ -80,6 +83,8 @@ Add-Type -Namespace E2E -Name User32 -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
 [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out RECT rect);
+[DllImport("user32.dll")] public static extern IntPtr FindWindow(string className, string title);
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
 public struct RECT { public int Left, Top, Right, Bottom; }
 '@
 
@@ -249,6 +254,33 @@ try {
     Wait-Until { (Box-Count) -ge 4 } 10 "'$Expect' four times in the text box"
     $clipboard = Get-Clipboard -Raw
     if ($clipboard -ne 'clipboard before typing') { throw "Typing changed the clipboard. It holds: $clipboard" }
+
+    Step 'Open the settings panel from the tray icon and switch off live preview'
+    Add-Type -AssemblyName System.Windows.Forms
+    $screen = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    # The panel opens in the corner nearest the pointer, as by the clock.
+    [E2E.User32]::SetCursorPos($screen.Right - 40, $screen.Bottom - 10) | Out-Null
+    $main = [E2E.User32]::FindWindow('PresswriteMain', [NullString]::Value)
+    # The tray icon's left click: WM_APP + 2 with WM_LBUTTONUP.
+    [E2E.User32]::PostMessage($main, 0x8002, [IntPtr]1, [IntPtr]0x202) | Out-Null
+    Wait-Until { [E2E.User32]::FindWindow('PresswriteSettings', [NullString]::Value) -ne [IntPtr]::Zero } 5 'the settings panel'
+    $panel = [E2E.User32]::FindWindow('PresswriteSettings', [NullString]::Value)
+    Start-Sleep -Milliseconds 500
+    if ($PanelScreenshot) { Save-Screen $PanelScreenshot }
+    $frame = New-Object E2E.User32+RECT
+    [E2E.User32]::GetWindowRect($panel, [ref] $frame) | Out-Null
+    # The Live preview switch: the header (56), a section (28), three rows (36
+    # each) and another section (28) are above it, at 100% scaling.
+    $scale = ($frame.Right - $frame.Left) / 360
+    [E2E.User32]::SetCursorPos($frame.Left + [int](180 * $scale), $frame.Top + [int](238 * $scale)) | Out-Null
+    Start-Sleep -Milliseconds 200
+    [E2E.User32]::mouse_event(0x2, 0, 0, 0, [UIntPtr]::Zero)
+    [E2E.User32]::mouse_event(0x4, 0, 0, 0, [UIntPtr]::Zero)
+    $settings = Join-Path $work 'Presswrite\config.toml'
+    Wait-Until { (Get-Content -Raw $settings) -match '(?m)^live_preview = false' } 5 'live_preview = false in the settings file'
+    Wait-Until { (Log-Count 'Set live_preview to false') -ge 1 } 5 'the change in the log'
+    Key $ESCAPE; Key $ESCAPE -Up
+    Wait-Until { [E2E.User32]::FindWindow('PresswriteSettings', [NullString]::Value) -eq [IntPtr]::Zero } 5 'the panel to close'
 
     Write-Host ''
     Write-Host 'PASSED. The text box holds:'

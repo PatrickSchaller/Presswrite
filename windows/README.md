@@ -88,12 +88,17 @@ While you talk, the overlay shows your words about a second behind you. After ea
 
 By default the words show as captions: a fixed-size panel with two large lines, the newest brightest, under the meter. `overlay = "classic"` brings back the smaller panel that grows with your words, and `live_preview = false` keeps just the pill.
 
-The tray icon is cyan when ready, red while listening, amber while transcribing or loading, and grey if the model couldn't load. Windows 11 may tuck a new icon under the **^** arrow next to the clock. Drag it onto the taskbar to keep it in view. Right-click it for:
+The tray icon is cyan when ready, red while listening, amber while transcribing or loading, and grey if the model couldn't load. Windows 11 may tuck a new icon under the **^** arrow next to the clock. Drag it onto the taskbar to keep it in view.
 
+Click it for the settings panel, a Windows 11 style flyout by the clock. It has your shortcuts and microphone, switches for live preview, spoken corrections, screen spelling, learning from fixes, clipboard restore and smart spacing, and the preview style and insert method. A change is saved to the settings file at once, keeping its comments, and applies without a restart. Links at the bottom open the settings file (for your vocabulary and the rest), your learned spellings and the log. Arrow keys or Tab move between controls, Enter or Space uses one, and Escape or a click elsewhere closes it.
+
+Right-click it for a plain menu:
+
+- **Settings…** opens the panel.
 - **Copy Last Dictation**
 - **Keyboard Shortcut…** and **Mouse Shortcut…**
 - **Microphone** lists your input devices. **Windows Default** follows Settings › System › Sound.
-- **Open Settings…** opens `%APPDATA%\Presswrite\config.toml` in Notepad.
+- **Open Settings File…** opens `%APPDATA%\Presswrite\config.toml` in Notepad.
 - **Reload Settings** applies your changes without restarting.
 - **Open Models Folder**
 - **Open Log** shows what Presswrite did and how long each step took. It never records what you said.
@@ -215,6 +220,7 @@ Whisper always encodes a 30-second window, so a 3-second phrase would cost as mu
 | `src/win/audio.rs` | Microphone through WASAPI (`cpal`) | `MicrophoneCapture.swift` |
 | `src/win/insert.rs` | Clipboard and Ctrl+V (or typing) into the focused app, and putting the clipboard back | `Insertion.swift` |
 | `src/win/caret.rs` | Reads the text around the cursor and the words on screen through UI Automation, and watches a dictation for fixes | |
+| `src/win/settings.rs` | The settings panel the tray icon opens | Settings window |
 | `src/win/overlay.rs`, `src/win/tray.rs` | The floating status pill and tray icon | `Indicator.swift` |
 | `src/win/app.rs` | Ties it together on the UI thread | `App.swift` |
 

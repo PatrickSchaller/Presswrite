@@ -181,10 +181,10 @@ impl Config {
     }
 }
 
-/// Sets `key = "value"` in the settings file's text, keeping everything else,
+/// Sets `key = value` (a string or a switch) in the settings file's text, keeping everything else,
 /// comments included. Adds the line if the setting isn't there.
-pub fn set_value(text: &str, key: &str, value: &str) -> String {
-    let line = format!("{key} = {}", toml::Value::String(value.into()));
+pub fn set_value(text: &str, key: &str, value: impl Into<toml::Value>) -> String {
+    let line = format!("{key} = {}", value.into());
     let mut found = false;
     let mut lines: Vec<String> = text
         .lines()
@@ -257,6 +257,10 @@ mod tests {
             Config::parse(&quoted).unwrap().microphone,
             "Mic \"Pro\" (USB)"
         );
+        // A switch is written as a TOML boolean.
+        let off = set_value("live_preview = true\n", "live_preview", false);
+        assert_eq!(off, "live_preview = false\n");
+        assert!(!Config::parse(&off).unwrap().live_preview);
         // A key that only starts the same way isn't touched.
         assert_eq!(
             set_value("shortcut_extra = 1\n", "shortcut", "F13"),
