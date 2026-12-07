@@ -83,6 +83,11 @@ smart_spacing = true
 # if the model's edit adds a word or drops a "not".
 natural_cleanup = true
 
+# Lay messages out the way you'd type them: a greeting like "Hey Caden" on its own line with
+# the sign-off under the message, a list said after a colon ("check these: sessions, GitHub,
+# Jira") as bullets, and a break where you say "new line" or "new paragraph".
+formatting = true
+
 # Spell names and terms the way your screen does: while you talk, Presswrite reads the window
 # you're dictating into, and a word that sounds like a name or term there, like "clawed" with
 # Claude on screen, is written that way. What it reads stays in memory and is never saved.
@@ -113,6 +118,7 @@ pub struct Config {
     pub restore_clipboard: bool,
     pub smart_spacing: bool,
     pub natural_cleanup: bool,
+    pub formatting: bool,
     pub screen_spelling: bool,
     pub learn_fixes: bool,
     pub trailing_space: bool,
@@ -137,6 +143,7 @@ impl Default for Config {
             restore_clipboard: true,
             smart_spacing: true,
             natural_cleanup: true,
+            formatting: true,
             screen_spelling: true,
             learn_fixes: true,
             trailing_space: true,

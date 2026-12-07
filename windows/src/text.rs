@@ -24,7 +24,7 @@ pub fn fit(text: &str, context: Option<&Context>, trailing_space: bool) -> Strin
         return with_trailing_space(text, trailing_space);
     };
     let mut out = String::new();
-    if needs_space_before(&context.before) {
+    if needs_space_before(&context.before) && !text.starts_with('\n') {
         out.push(' ');
     }
     if continues_sentence(&context.before) {
@@ -52,7 +52,8 @@ pub fn fit(text: &str, context: Option<&Context>, trailing_space: bool) -> Strin
 }
 
 fn with_trailing_space(text: &str, trailing_space: bool) -> String {
-    if trailing_space {
+    // A dictation that ends with a line break is where the next one starts.
+    if trailing_space && !text.ends_with('\n') {
         format!("{text} ")
     } else {
         text.to_string()
@@ -187,6 +188,9 @@ mod tests {
             "See you soon."
         );
         assert_eq!(fit("Next.", Some(&around("Line one\n", "")), false), "Next.");
+        // A dictation that starts or ends with a break needs no space there.
+        assert_eq!(fit("\n\nNext.", Some(&around("Done.", "")), false), "\n\nNext.");
+        assert_eq!(fit("Thanks,\n", Some(&around("", "")), true), "Thanks,\n");
     }
 
     #[test]

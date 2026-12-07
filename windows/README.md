@@ -90,7 +90,7 @@ By default the words show as captions: a fixed-size panel with two large lines, 
 
 The tray icon is cyan when ready, red while listening, amber while transcribing or loading, and grey if the model couldn't load. Windows 11 may tuck a new icon under the **^** arrow next to the clock. Drag it onto the taskbar to keep it in view.
 
-Click it for the settings panel, a Windows 11 style flyout by the clock. It has your shortcuts and microphone, switches for live preview, spoken corrections, screen spelling, learning from fixes, clipboard restore and smart spacing, and the preview style and insert method. A change is saved to the settings file at once, keeping its comments, and applies without a restart. Links at the bottom open the settings file (for your vocabulary and the rest), your learned spellings and the log. Arrow keys or Tab move between controls, Enter or Space uses one, and Escape or a click elsewhere closes it.
+Click it for the settings panel, a Windows 11 style flyout by the clock. It has your shortcuts and microphone, switches for live preview, spoken corrections, screen spelling, learning from fixes, clipboard restore, smart spacing and formatting, and the preview style and insert method. A change is saved to the settings file at once, keeping its comments, and applies without a restart. Links at the bottom open the settings file (for your vocabulary and the rest), your learned spellings and the log. Arrow keys or Tab move between controls, Enter or Space uses one, and Escape or a click elsewhere closes it.
 
 Right-click it for a plain menu:
 
@@ -127,6 +127,7 @@ The `app` folder holds everything Presswrite needs, so you can move it anywhere.
 | `restore_clipboard` | `true` | Puts what was on your clipboard back after pasting: text, images, files |
 | `smart_spacing` | `true` | Fits each dictation to the text around your cursor (see below) |
 | `natural_cleanup` | `true` | Applies spoken corrections like "Thursday, no, I meant Friday" with a small local model (see below) |
+| `formatting` | `true` | Lays messages out: a greeting on its own line, a list said after a colon as bullets, "new line" and "new paragraph" (see below) |
 | `screen_spelling` | `true` | Spells names and terms the way the window you're dictating into does (see below) |
 | `learn_fixes` | `true` | Learns a name you fix by hand right after a dictation, into `learned.txt` (see below) |
 | `trailing_space` | `true` | Adds a space so the next dictation doesn't run into this one, where the text after the cursor isn't known |
@@ -165,6 +166,16 @@ Windows keeps normal apps from seeing keys typed into an app running as administ
 With `natural_cleanup` on, Presswrite applies the corrections you make out loud: "next Thursday, no, I meant Friday", "send 18 invoices, sorry, make that 28", "scratch that". It works the way the Mac app does. Only the sentences with a correction cue or a stutter go to OpenWhispr Cleanup 0.8B, a small model that runs on your PC, so most dictations never wait for it. Its edit is kept only if it adds no new words, keeps your words in order and keeps every "not" and "never"; otherwise the text goes in as you said it. The log says `cleaned up` when it changed something.
 
 The model runs in `cleanup\presswrite-cleanup.exe`, built from the Mac app's `Sources/CleanupHelper.cpp` against llama.cpp. It starts loading when you press the shortcut, answers in under a second on a recent laptop, and quits after 90 seconds unused to free its memory (about 1 GB). Turn it off with `natural_cleanup = false` to compare. `presswrite-transcribe --polish "some text"` runs just the cleanup.
+
+## Formatting
+
+With `formatting` on, Presswrite lays a message out the way you'd type it, with plain rules that take no time. The Mac app doesn't do this yet.
+
+- **A greeting** like "Hey, Caden." before two or more sentences goes on its own line as `Hey Caden,`, then a blank line. A sign-off at the end, like "Thanks, Patrick.", goes under the message as `Thanks,` with the name on the next line. "Hey Caden, can you send it?" stays on one line, as in a chat.
+- **A list** said after a colon, "check all the things: sessions, GitHub, Jira, email and Teams", becomes a bulleted list. It needs at least three items of up to four words each, so "Note: we tried, it failed, we rolled back" stays a sentence.
+- **"New line" and "new paragraph"** said on their own, between pauses, become a line break and a blank line. "A new line of products" stays as it is.
+
+A list goes on the clipboard as HTML as well as text, so Outlook, Teams, Word and browsers paste a real bulleted list, and plain text editors get `- ` lines. A dictation with a line break is always pasted, even with `insert = "type"`, since a typed line break is Enter, which sends a chat message. A small model was tried for this instead: on a laptop CPU it added 2 to 5 seconds and still missed lists.
 
 ## Spelling from your screen, and from your fixes
 

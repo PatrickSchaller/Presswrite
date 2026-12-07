@@ -7,6 +7,7 @@
 pub mod cleanup;
 pub mod config;
 pub mod engine;
+pub mod format;
 pub mod gesture;
 pub mod natural;
 pub mod resample;
