@@ -40,7 +40,7 @@ pub fn apply(text: &str) -> String {
 }
 
 fn spoken_breaks(text: &str) -> String {
-    let replaced = SPOKEN_BREAK.replace_all(text, |caps: &Captures| {
+    let replaced = SPOKEN_BREAK.replace_all(text, |caps: &Captures<'_>| {
         let breaks = if caps[2].eq_ignore_ascii_case("line") {
             "\n"
         } else {
