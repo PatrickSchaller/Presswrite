@@ -115,9 +115,31 @@ fn lists(text: &str) -> String {
     text.split('\n').map(list_line).collect::<Vec<_>>().join("\n")
 }
 
+/// "The following things" or "as follows" where the colon would be: speech
+/// models rarely write one there. A thing named after "the following" is part
+/// of the lead-in only if it's a word like "things", so in "the following
+/// sessions, GitHub, Jira" sessions is the first item.
+static LIST_CUE: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"(?i)\b(the following(?:[ \t]+(?:things|items|topics|points|steps|people|tools|areas|questions|options|systems|apps|features|tasks))?|as follows)(?=[ \t]+\w)",
+    )
+});
+
 /// "Check all the things: sessions, GitHub, Jira, email and Teams." as the
 /// sentence and a bullet per item. At least three short items.
 fn list_line(line: &str) -> String {
+    // The colon a cue implies counts only if a list follows it.
+    let with_colon = LIST_CUE.replace(line, "$1:");
+    if with_colon != line {
+        let listed = colon_list(&with_colon);
+        if listed != with_colon {
+            return listed;
+        }
+    }
+    colon_list(line)
+}
+
+fn colon_list(line: &str) -> String {
     let mut from = 0;
     while let Some(found) = line[from..].find(": ") {
         let colon = from + found;
@@ -155,6 +177,12 @@ fn items(text: &str) -> Option<Vec<String>> {
             .find_map(|joint| last.strip_prefix(joint).map(str::to_string))
     {
         *last = item;
+    }
+    // "…, emails, etcetera" ends the list the way it's written.
+    if let Some(last) = items.last_mut()
+        && ["etcetera", "et cetera", "etc"].contains(&last.to_lowercase().as_str())
+    {
+        *last = "etc.".into();
     }
     let fits = items.len() >= 3
         && items.iter().all(|item| {
@@ -289,6 +317,26 @@ mod tests {
             apply("Options: red, green, or blue?"),
             "Options:\n- red\n- green\n- blue"
         );
+    }
+
+    #[test]
+    fn makes_a_list_after_the_following_without_a_colon() {
+        assert_eq!(
+            apply(
+                "Hey Caden. Chris mentioned that you were looking to accomplish more with AI for you and your team. So let's get together and talk about the following things sessions, GitHub, Jira, emails, etcetera."
+            ),
+            "Hey Caden,\n\nChris mentioned that you were looking to accomplish more with AI for you and your team. So let's get together and talk about the following things:\n- sessions\n- GitHub\n- Jira\n- emails\n- etc."
+        );
+        assert_eq!(
+            apply("We need the following sessions, GitHub, and Jira."),
+            "We need the following:\n- sessions\n- GitHub\n- Jira"
+        );
+        for kept in [
+            "I'll send the following items tomorrow.",
+            "The following week we shipped it, tested it, and closed it out for the quarter.",
+        ] {
+            assert_eq!(apply(kept), kept);
+        }
     }
 
     #[test]
