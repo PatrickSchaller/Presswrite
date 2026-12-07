@@ -7,6 +7,7 @@ use super::hook::Record;
 use super::insert::{self, Target};
 use super::overlay::Overlay;
 use super::picker::{Choice, Kind, Picker};
+use super::settings::{Action, Panel, Pick, Row};
 use super::tray::{self, Item, Look, Tray};
 use super::util::{
     app_folder, config_path, inform, learned_path, log, log_path, open, warn, wide,
@@ -22,7 +23,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
 };
@@ -57,6 +58,7 @@ const QUIT: usize = 5;
 const OPEN_LOG: usize = 6;
 const KEYBOARD_SHORTCUT: usize = 7;
 const MOUSE_SHORTCUT: usize = 8;
+const SETTINGS: usize = 9;
 /// The microphone menu: this is "Windows default", and the devices follow.
 const MICROPHONE: usize = 100;
 
@@ -97,6 +99,9 @@ struct App {
     mouse: Option<MouseShortcut>,
     /// The shortcut picker, while it's open.
     picker: Option<Picker>,
+    /// The settings panel, while it's open, and when it last closed.
+    panel: Option<Panel>,
+    panel_closed: Option<Instant>,
     /// The microphones listed in the menu last time it opened.
     microphones: Vec<String>,
     vocabulary: Arc<Vocabulary>,
@@ -135,6 +140,9 @@ fn vocabulary(config: &Config) -> Arc<Vocabulary> {
     )))
 }
 
+const LEARNED_HEADER: &str = "# Spellings Presswrite learned from your fixes, one \"heard -> correct\" per line.\n\
+                              # Delete a line to forget it, or add your own.\n";
+
 /// Adds "heard -> correct" to learned.txt, unless it's there already.
 fn learn(heard: &str, correct: &str) -> std::io::Result<bool> {
     use std::io::Write;
@@ -149,11 +157,7 @@ fn learn(heard: &str, correct: &str) -> std::io::Result<bool> {
         .append(true)
         .open(&path)?;
     if existing.is_empty() {
-        writeln!(
-            file,
-            "# Spellings Presswrite learned from your fixes, one \"heard -> correct\" per line.\n\
-             # Delete a line to forget it, or add your own."
-        )?;
+        write!(file, "{LEARNED_HEADER}")?;
     }
     writeln!(file, "{line}")?;
     Ok(true)
@@ -270,6 +274,8 @@ pub fn run() {
         shortcut,
         mouse,
         picker: None,
+        panel: None,
+        panel_closed: None,
         microphones: Vec::new(),
         engine: Engine::start(|event| super::post(AppEvent::Engine(event))),
         model: Model::Loading,
@@ -340,7 +346,11 @@ unsafe extern "system" fn procedure(
         }
         WM_TRAY => {
             let event = (lparam as u32) & 0xFFFF;
-            if event == WM_RBUTTONUP || event == WM_LBUTTONUP || event == WM_CONTEXTMENU {
+            if event == WM_LBUTTONUP {
+                if let Some(Some(problem)) = with_app(App::toggle_panel) {
+                    warn(&problem);
+                }
+            } else if event == WM_RBUTTONUP || event == WM_CONTEXTMENU {
                 show_menu(window);
             }
         }
@@ -510,6 +520,7 @@ impl App {
                     self.overlay.flash(&message, if done { 900 } else { 3500 });
                 }
             }
+            AppEvent::Panel(pick) => return self.panel_pick(pick),
             AppEvent::Learned { heard, correct } => match learn(&heard, &correct) {
                 Ok(true) => {
                     log("Learned a spelling from a fix");
@@ -784,6 +795,39 @@ impl App {
     }
 
     fn menu(&mut self) -> Vec<Item> {
+        let microphones = self.microphone_items();
+        let mut items = vec![Item::Label(self.status())];
+        if let Some(result) = &self.last_result {
+            items.push(Item::Label(result.clone()));
+        }
+        items.extend([
+            Item::Separator,
+            Item::Command(SETTINGS, "Settings…".into(), true),
+            Item::Command(
+                COPY_LAST,
+                "Copy Last Dictation".into(),
+                self.last_text.is_some(),
+            ),
+            Item::Command(KEYBOARD_SHORTCUT, "Keyboard Shortcut…".into(), true),
+            Item::Command(MOUSE_SHORTCUT, "Mouse Shortcut…".into(), true),
+            Item::Submenu("Microphone".into(), microphones),
+            Item::Separator,
+            Item::Command(OPEN_SETTINGS, "Open Settings File…".into(), true),
+            Item::Command(
+                RELOAD_SETTINGS,
+                "Reload Settings".into(),
+                self.take.is_none(),
+            ),
+            Item::Command(OPEN_MODELS, "Open Models Folder".into(), true),
+            Item::Command(OPEN_LOG, "Open Log".into(), true),
+            Item::Separator,
+            Item::Command(QUIT, "Quit Presswrite".into(), true),
+        ]);
+        items
+    }
+
+    /// "Windows Default" and each microphone, the current one checked.
+    fn microphone_items(&mut self) -> Vec<Item> {
         self.microphones = audio::microphones();
         let current = &self.config.microphone;
         let mut microphones = vec![Item::Check(
@@ -799,33 +843,7 @@ impl App {
                 name == current,
             )
         }));
-        let mut items = vec![Item::Label(self.status())];
-        if let Some(result) = &self.last_result {
-            items.push(Item::Label(result.clone()));
-        }
-        items.extend([
-            Item::Separator,
-            Item::Command(
-                COPY_LAST,
-                "Copy Last Dictation".into(),
-                self.last_text.is_some(),
-            ),
-            Item::Command(KEYBOARD_SHORTCUT, "Keyboard Shortcut…".into(), true),
-            Item::Command(MOUSE_SHORTCUT, "Mouse Shortcut…".into(), true),
-            Item::Submenu("Microphone".into(), microphones),
-            Item::Separator,
-            Item::Command(OPEN_SETTINGS, "Open Settings…".into(), true),
-            Item::Command(
-                RELOAD_SETTINGS,
-                "Reload Settings".into(),
-                self.take.is_none(),
-            ),
-            Item::Command(OPEN_MODELS, "Open Models Folder".into(), true),
-            Item::Command(OPEN_LOG, "Open Log".into(), true),
-            Item::Separator,
-            Item::Command(QUIT, "Quit Presswrite".into(), true),
-        ]);
-        items
+        microphones
     }
 
     fn command(&mut self, command: usize) -> Option<String> {
@@ -843,8 +861,9 @@ impl App {
                     );
                 }
             }
+            SETTINGS => return self.toggle_panel(),
             OPEN_SETTINGS => open(Some("notepad.exe"), &config_path()),
-            RELOAD_SETTINGS => return self.reload(),
+            RELOAD_SETTINGS => return self.reload(true),
             OPEN_MODELS => {
                 let folder = app_folder().join("models");
                 let _ = std::fs::create_dir_all(&folder);
@@ -869,7 +888,9 @@ impl App {
         None
     }
 
-    fn reload(&mut self) -> Option<String> {
+    /// Reads the settings file again and applies it, announcing it in the
+    /// overlay if `announce`.
+    fn reload(&mut self, announce: bool) -> Option<String> {
         let config = match Config::load_or_create(&config_path()) {
             Ok(config) => config,
             Err(error) => {
@@ -899,10 +920,160 @@ impl App {
         self.overlay.set_captions(self.config.captions());
         self.load_model();
         self.refresh_tray();
-        self.overlay.flash(
-            &format!("Settings reloaded · hold {} to talk", self.hold_hint()),
-            2500,
-        );
+        let rows = self.rows();
+        if let Some(panel) = &self.panel {
+            panel.update(rows);
+        }
+        if announce {
+            self.overlay.flash(
+                &format!("Settings reloaded · hold {} to talk", self.hold_hint()),
+                2500,
+            );
+        }
+        None
+    }
+
+    /// Opens the settings panel, or closes it.
+    fn toggle_panel(&mut self) -> Option<String> {
+        if self.panel.take().is_some() {
+            self.panel_closed = Some(Instant::now());
+            return None;
+        }
+        // Clicking the icon while the panel is open closes the panel first,
+        // as it loses focus. That click shouldn't open it again.
+        if self
+            .panel_closed
+            .is_some_and(|closed| closed.elapsed() < Duration::from_millis(400))
+        {
+            return None;
+        }
+        // Pick up changes made to the settings file by hand.
+        if self.take.is_none()
+            && let Some(problem) = self.reload(false)
+        {
+            return Some(problem);
+        }
+        self.panel = Some(Panel::open(self.instance, self.rows()));
+        None
+    }
+
+    /// The settings that matter day to day, as they are now.
+    fn rows(&self) -> Vec<Row> {
+        let config = &self.config;
+        vec![
+            Row::Header {
+                title: format!("Presswrite {}", env!("CARGO_PKG_VERSION")),
+                status: self.status(),
+            },
+            Row::Section("Shortcuts"),
+            Row::Link {
+                action: Action::KeyboardShortcut,
+                label: "Keyboard",
+                value: self.shortcut.label.clone(),
+            },
+            Row::Link {
+                action: Action::MouseShortcut,
+                label: "Mouse",
+                value: self
+                    .mouse
+                    .as_ref()
+                    .map_or_else(|| "Off".into(), |mouse| mouse.label.clone()),
+            },
+            Row::Link {
+                action: Action::Microphone,
+                label: "Microphone",
+                value: if config.microphone.is_empty() {
+                    "Windows default".into()
+                } else {
+                    config.microphone.clone()
+                },
+            },
+            Row::Section("While you talk"),
+            Row::Switch {
+                key: "live_preview",
+                label: "Live preview",
+                on: config.live_preview,
+            },
+            Row::Choice {
+                key: "overlay",
+                label: "Preview style",
+                options: &[("captions", "Captions"), ("classic", "Classic")],
+                current: config.overlay.clone(),
+            },
+            Row::Section("Corrections and spelling"),
+            Row::Switch {
+                key: "natural_cleanup",
+                label: "Spoken corrections",
+                on: config.natural_cleanup,
+            },
+            Row::Switch {
+                key: "screen_spelling",
+                label: "Spell names like the screen",
+                on: config.screen_spelling,
+            },
+            Row::Switch {
+                key: "learn_fixes",
+                label: "Learn from my fixes",
+                on: config.learn_fixes,
+            },
+            Row::Section("Putting text in"),
+            Row::Choice {
+                key: "insert",
+                label: "Insert by",
+                options: &[("paste", "Pasting"), ("type", "Typing")],
+                current: config.insert.clone(),
+            },
+            Row::Switch {
+                key: "restore_clipboard",
+                label: "Put my clipboard back",
+                on: config.restore_clipboard,
+            },
+            Row::Switch {
+                key: "smart_spacing",
+                label: "Smart spacing",
+                on: config.smart_spacing,
+            },
+            Row::Links(&[
+                (Action::SettingsFile, "Settings file"),
+                (Action::Learned, "Learned spellings"),
+                (Action::Log, "Log"),
+            ]),
+        ]
+    }
+
+    fn panel_pick(&mut self, pick: Pick) -> Option<String> {
+        match pick {
+            Pick::Closed(window) => {
+                if self
+                    .panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.window as usize == window)
+                {
+                    self.panel = None;
+                    self.panel_closed = Some(Instant::now());
+                }
+            }
+            Pick::Set(key, value) => return self.save(key, value, false),
+            Pick::Do(Action::KeyboardShortcut) => self.pick(Kind::Keyboard),
+            Pick::Do(Action::MouseShortcut) => self.pick(Kind::Mouse),
+            Pick::Do(Action::Microphone) => {
+                let items = self.microphone_items();
+                // Owned by the panel, so choosing doesn't close it.
+                let owner = self.panel.as_ref().map_or(self.window, |panel| panel.window);
+                if let Some(command) = tray::show_menu(owner, &items) {
+                    return self.command(command);
+                }
+            }
+            Pick::Do(Action::SettingsFile) => open(Some("notepad.exe"), &config_path()),
+            Pick::Do(Action::Learned) => {
+                let path = learned_path();
+                if !path.exists() {
+                    let _ = std::fs::write(&path, LEARNED_HEADER);
+                }
+                open(Some("notepad.exe"), &path);
+            }
+            Pick::Do(Action::Log) => open(Some("notepad.exe"), &log_path()),
+        }
         None
     }
 
@@ -958,13 +1129,17 @@ impl App {
     /// Changes one setting in the settings file, keeping your comments and
     /// other settings, then applies it.
     fn save_setting(&mut self, key: &str, value: &str) -> Option<String> {
+        self.save(key, value.into(), true)
+    }
+
+    fn save(&mut self, key: &str, value: toml::Value, announce: bool) -> Option<String> {
         let path = config_path();
         let text = std::fs::read_to_string(&path).unwrap_or_else(|_| TEMPLATE.into());
         if let Err(error) = std::fs::write(&path, set_value(&text, key, value)) {
             return Some(format!("Presswrite couldn’t save its settings.\n\n{error}"));
         }
-        log(&format!("Set {key} to \"{value}\""));
-        self.reload()
+        log(&format!("Set {key} to {value}"));
+        self.reload(announce)
     }
 }
 

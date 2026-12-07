@@ -1029,7 +1029,7 @@ dependencies = [
 
 [[package]]
 name = "presswrite"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "cpal",
  "embed-manifest",

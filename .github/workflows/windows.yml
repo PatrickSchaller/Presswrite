@@ -146,7 +146,7 @@ jobs:
           if ($text -notmatch 'fellow Americans') { throw 'Unexpected transcript' }
 
       - name: End-to-end test of the app
-        run: .\scripts\e2e-test.ps1 -Wav "$env:RUNNER_TEMP\jfk.wav" -Expect 'fellow Americans' -Screenshot "$env:RUNNER_TEMP\preview.png"
+        run: .\scripts\e2e-test.ps1 -Wav "$env:RUNNER_TEMP\jfk.wav" -Expect 'fellow Americans' -Screenshot "$env:RUNNER_TEMP\preview.png" -PanelScreenshot "$env:RUNNER_TEMP\settings.png"
 
       - name: Upload the screenshot of the live preview
         if: always()
@@ -154,6 +154,13 @@ jobs:
         with:
           name: preview-screenshot
           path: ${{ runner.temp }}/preview.png
+
+      - name: Upload the screenshot of the settings panel
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: settings-screenshot
+          path: ${{ runner.temp }}/settings.png
           if-no-files-found: ignore
           retention-days: 7
 

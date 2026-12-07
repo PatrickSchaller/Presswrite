@@ -23,6 +23,7 @@ mod hook;
 mod insert;
 mod overlay;
 mod picker;
+mod settings;
 mod tray;
 mod util;
 
@@ -60,6 +61,8 @@ pub enum AppEvent {
         /// When the text was pasted, typed or copied.
         at: std::time::Instant,
     },
+    /// Something you did in the settings panel.
+    Panel(settings::Pick),
     /// A fix you made to a dictation, to add to the learned spellings.
     Learned {
         heard: String,
