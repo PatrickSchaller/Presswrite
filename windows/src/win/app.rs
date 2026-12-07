@@ -7,7 +7,7 @@ use super::hook::Record;
 use super::insert::{self, Target};
 use super::overlay::Overlay;
 use super::picker::{Choice, Kind, Picker};
-use super::settings::{Action, Panel, Pick, Row};
+use super::settings::{self, Panel, Pick, Row};
 use super::tray::{self, Item, Look, Tray};
 use super::util::{
     app_folder, config_path, inform, learned_path, log, log_path, open, warn, wide,
@@ -967,12 +967,12 @@ impl App {
             },
             Row::Section("Shortcuts"),
             Row::Link {
-                action: Action::KeyboardShortcut,
+                action: settings::Action::KeyboardShortcut,
                 label: "Keyboard",
                 value: self.shortcut.label.clone(),
             },
             Row::Link {
-                action: Action::MouseShortcut,
+                action: settings::Action::MouseShortcut,
                 label: "Mouse",
                 value: self
                     .mouse
@@ -980,7 +980,7 @@ impl App {
                     .map_or_else(|| "Off".into(), |mouse| mouse.label.clone()),
             },
             Row::Link {
-                action: Action::Microphone,
+                action: settings::Action::Microphone,
                 label: "Microphone",
                 value: if config.microphone.is_empty() {
                     "Windows default".into()
@@ -1034,9 +1034,9 @@ impl App {
                 on: config.smart_spacing,
             },
             Row::Links(&[
-                (Action::SettingsFile, "Settings file"),
-                (Action::Learned, "Learned spellings"),
-                (Action::Log, "Log"),
+                (settings::Action::SettingsFile, "Settings file"),
+                (settings::Action::Learned, "Learned spellings"),
+                (settings::Action::Log, "Log"),
             ]),
         ]
     }
@@ -1054,9 +1054,9 @@ impl App {
                 }
             }
             Pick::Set(key, value) => return self.save(key, value, false),
-            Pick::Do(Action::KeyboardShortcut) => self.pick(Kind::Keyboard),
-            Pick::Do(Action::MouseShortcut) => self.pick(Kind::Mouse),
-            Pick::Do(Action::Microphone) => {
+            Pick::Do(settings::Action::KeyboardShortcut) => self.pick(Kind::Keyboard),
+            Pick::Do(settings::Action::MouseShortcut) => self.pick(Kind::Mouse),
+            Pick::Do(settings::Action::Microphone) => {
                 let items = self.microphone_items();
                 // Owned by the panel, so choosing doesn't close it.
                 let owner = self.panel.as_ref().map_or(self.window, |panel| panel.window);
@@ -1064,15 +1064,15 @@ impl App {
                     return self.command(command);
                 }
             }
-            Pick::Do(Action::SettingsFile) => open(Some("notepad.exe"), &config_path()),
-            Pick::Do(Action::Learned) => {
+            Pick::Do(settings::Action::SettingsFile) => open(Some("notepad.exe"), &config_path()),
+            Pick::Do(settings::Action::Learned) => {
                 let path = learned_path();
                 if !path.exists() {
                     let _ = std::fs::write(&path, LEARNED_HEADER);
                 }
                 open(Some("notepad.exe"), &path);
             }
-            Pick::Do(Action::Log) => open(Some("notepad.exe"), &log_path()),
+            Pick::Do(settings::Action::Log) => open(Some("notepad.exe"), &log_path()),
         }
         None
     }
@@ -1135,7 +1135,7 @@ impl App {
     fn save(&mut self, key: &str, value: toml::Value, announce: bool) -> Option<String> {
         let path = config_path();
         let text = std::fs::read_to_string(&path).unwrap_or_else(|_| TEMPLATE.into());
-        if let Err(error) = std::fs::write(&path, set_value(&text, key, value)) {
+        if let Err(error) = std::fs::write(&path, set_value(&text, key, value.clone())) {
             return Some(format!("Presswrite couldn’t save its settings.\n\n{error}"));
         }
         log(&format!("Set {key} to {value}"));

@@ -37,9 +37,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, HWND_TOPMOST,
     IDC_ARROW, LoadCursorW, RegisterClassW, SW_SHOW, SWP_NOACTIVATE, SetForegroundWindow,
     SetWindowPos, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONUP, WM_MOUSELEAVE, WM_MOUSEMOVE, WM_PAINT, WNDCLASSW, WS_EX_TOOLWINDOW,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WNDCLASSW, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP,
 };
+
+// Not in windows-sys's WindowsAndMessaging; TrackMouseEvent sends it.
+const WM_MOUSELEAVE: u32 = 0x02A3;
 
 /// Something the panel asks the app to do, beyond saving a setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -412,14 +415,14 @@ unsafe fn measure(dc: HDC, font: HFONT, text: &str) -> f32 {
     size.cx as f32
 }
 
-unsafe fn draw(target: HDC, width: i32, height: i32, state: &mut State) {
+unsafe fn draw(target: HDC, width: i32, tall: i32, state: &mut State) {
     unsafe {
         let dc = CreateCompatibleDC(target);
         let mut info: BITMAPINFO = std::mem::zeroed();
         info.bmiHeader = BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
             biWidth: width,
-            biHeight: -height, // top row first
+            biHeight: -tall, // top row first
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB,
@@ -436,13 +439,13 @@ unsafe fn draw(target: HDC, width: i32, height: i32, state: &mut State) {
             return;
         }
         let old_bitmap = SelectObject(dc, bitmap);
-        let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, (width * height) as usize);
+        let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, (width * tall) as usize);
         let colors = palette(state.dark);
         pixels.fill(colors.background);
         let mut canvas = Canvas {
             pixels,
             width,
-            height,
+            height: tall,
         };
         let s = state.scale;
         let line = s.round().max(1.0);
@@ -611,7 +614,7 @@ unsafe fn draw(target: HDC, width: i32, height: i32, state: &mut State) {
             }
         }
 
-        SetBkMode(dc, TRANSPARENT);
+        SetBkMode(dc, TRANSPARENT as i32);
         for mut text in texts {
             let mut buffer: Vec<u16> = text.text.encode_utf16().collect();
             if buffer.is_empty() {
@@ -628,7 +631,7 @@ unsafe fn draw(target: HDC, width: i32, height: i32, state: &mut State) {
             );
             SelectObject(dc, old);
         }
-        BitBlt(target, 0, 0, width, height, dc, 0, 0, SRCCOPY);
+        BitBlt(target, 0, 0, width, tall, dc, 0, 0, SRCCOPY);
         SelectObject(dc, old_bitmap);
         DeleteObject(bitmap);
         DeleteDC(dc);
