@@ -18,7 +18,7 @@ fetch "$deps/whisper.zip" a970006f256c8e689bc79e73f7fa7ddb8c1ed2703ad43ee48eb545
 fetch "$deps/base.en.bin" 4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f \
     'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin?download=true'
 fetch "$deps/cleanup.gguf" 6a243402b9b85258f8e3f0dfcd93fd3b13120950d08e7197f7191c24484ed7bf \
-    'https://huggingface.co/OpenWhispr/openwhispr-cleanup-0.8b-GGUF/resolve/45dc9070e12d4f5e5baf176180062b930804f154/openwhispr-cleanup-0.8b-v1-Q8_0.gguf?download=true'
+    'https://github.com/PatrickSchaller/Presswrite/releases/download/models-v1/openwhispr-cleanup-0.8b-v1-Q8_0.gguf?download=true'
 fetch "$deps/llama-x86_64.tar.gz" c8094268b6bf62f4998f0e45656fd9f5e2d4afb6b1cd0044d761db64be1dd47d \
     https://github.com/ggml-org/llama.cpp/releases/download/b12110/llama-b12110-bin-macos-x64.tar.gz
 fetch "$deps/llama-arm64.tar.gz" 4f5b8de12e0b9516658ca6a5764c6ffb3d7c659c3dd538556b1413c7b4050662 \

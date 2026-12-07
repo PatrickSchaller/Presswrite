@@ -103,7 +103,7 @@ begin
   Want(Parakeet + 'vocab.txt', ModelFolder + 'vocab.txt', 'ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d');
   Want('https://raw.githubusercontent.com/snakers4/silero-vad/v4.0/files/silero_vad.onnx', 'silero_vad_v4.onnx', 'a35ebf52fd3ce5f1469b2a36158dba761bc47b973ea3382b3186ca15b1f5af28');
   { Natural cleanup (natural_cleanup in the settings): the model the Mac app bundles. }
-  Want('https://huggingface.co/OpenWhispr/openwhispr-cleanup-0.8b-GGUF/resolve/45dc9070e12d4f5e5baf176180062b930804f154/openwhispr-cleanup-0.8b-v1-Q8_0.gguf', 'openwhispr-cleanup-0.8b-v1-Q8_0.gguf', '6a243402b9b85258f8e3f0dfcd93fd3b13120950d08e7197f7191c24484ed7bf');
+  Want('https://github.com/PatrickSchaller/Presswrite/releases/download/models-v1/openwhispr-cleanup-0.8b-v1-Q8_0.gguf', 'openwhispr-cleanup-0.8b-v1-Q8_0.gguf', '6a243402b9b85258f8e3f0dfcd93fd3b13120950d08e7197f7191c24484ed7bf');
   if GetArrayLength(Names) = 0 then
     Exit;
   DownloadPage.Show;
