@@ -8,7 +8,7 @@
 //! on a laptop CPU. Lists come out as Markdown-style "- " lines; `html` turns
 //! them into a real list for apps that paste rich text.
 
-use fancy_regex::{Captures, Regex};
+use fancy_regex::Regex;
 use std::sync::LazyLock;
 
 fn regex(pattern: &str) -> Regex {
@@ -40,17 +40,23 @@ pub fn apply(text: &str) -> String {
 }
 
 fn spoken_breaks(text: &str) -> String {
-    let replaced = SPOKEN_BREAK.replace_all(text, |caps: &Captures<'_>| {
-        let breaks = if caps[2].eq_ignore_ascii_case("line") {
+    let mut replaced = String::with_capacity(text.len());
+    let mut last = 0;
+    for caps in SPOKEN_BREAK.captures_iter(text).filter_map(Result::ok) {
+        let Some(whole) = caps.get(0) else { continue };
+        replaced.push_str(&text[last..whole.start()]);
+        replaced.push_str(&caps[1]);
+        replaced.push_str(if caps[2].eq_ignore_ascii_case("line") {
             "\n"
         } else {
             "\n\n"
-        };
-        format!("{}{breaks}", &caps[1])
-    });
-    if replaced == text {
+        });
+        last = whole.end();
+    }
+    if last == 0 {
         return text.to_string();
     }
+    replaced.push_str(&text[last..]);
     // A sentence after a break starts with a capital.
     let mut out = String::with_capacity(replaced.len());
     let mut capital = false;
