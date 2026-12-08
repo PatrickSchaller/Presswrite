@@ -82,7 +82,8 @@ fn letter(text: &str) -> String {
         return text.to_string();
     };
     let body = caps[3].trim();
-    if !SENTENCE_BREAK.is_match(body).unwrap_or(false) {
+    // One sentence is usually a quick note, unless it holds a list.
+    if !SENTENCE_BREAK.is_match(body).unwrap_or(false) && lists(body) == body {
         return text.to_string();
     }
     let body = match SIGN_OFF.captures(body) {
@@ -128,6 +129,11 @@ static LIST_CUE: LazyLock<Regex> = LazyLock::new(|| {
 /// "Check all the things: sessions, GitHub, Jira, email and Teams." as the
 /// sentence and a bullet per item. At least three short items.
 fn list_line(line: &str) -> String {
+    // A colon that was said wins over one the cue would add.
+    let listed = colon_list(line);
+    if listed != line {
+        return listed;
+    }
     // The colon a cue implies counts only if a list follows it.
     let with_colon = LIST_CUE.replace(line, "$1:");
     if with_colon != line {
@@ -136,7 +142,7 @@ fn list_line(line: &str) -> String {
             return listed;
         }
     }
-    colon_list(line)
+    line.to_string()
 }
 
 fn colon_list(line: &str) -> String {
@@ -326,6 +332,10 @@ mod tests {
                 "Hey Caden. Chris mentioned that you were looking to accomplish more with AI for you and your team. So let's get together and talk about the following things sessions, GitHub, Jira, emails, etcetera."
             ),
             "Hey Caden,\n\nChris mentioned that you were looking to accomplish more with AI for you and your team. So let's get together and talk about the following things:\n- sessions\n- GitHub\n- Jira\n- emails\n- etc."
+        );
+        assert_eq!(
+            apply("Hey Caden. I want to cover the following things: GitHub, Jira, emails, bananas."),
+            "Hey Caden,\n\nI want to cover the following things:\n- GitHub\n- Jira\n- emails\n- bananas"
         );
         assert_eq!(
             apply("We need the following sessions, GitHub, and Jira."),

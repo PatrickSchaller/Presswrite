@@ -291,7 +291,15 @@ fn pending() -> MutexGuard<'static, Option<Pending>> {
 /// (`render`) only when an app reads it.
 fn promise(id: u64, text: &str, previous: Arc<Snapshot>, target: u32) -> bool {
     let formats = clipboard_formats(text);
-    let offered: Vec<u32> = formats.iter().map(|(format, _)| *format).collect();
+    // Each promised format bumps the clipboard's sequence number when it's
+    // read, and new Outlook (WebView2) drops a paste whose number changed
+    // between reading the HTML and the text. So a list goes on whole, and
+    // your clipboard comes back after `due`'s 5 s instead of on the read.
+    // ponytail: render every format on the first read if 5 s ever bothers you.
+    let offered: Vec<(u32, Option<Vec<u8>>)> = formats
+        .iter()
+        .map(|(format, data)| (*format, (formats.len() > 1).then(|| data.clone())))
+        .collect();
     // In place before the clipboard changes, since an app may read it at once.
     *pending() = Some(Pending {
         id,
@@ -308,8 +316,15 @@ fn promise(id: u64, text: &str, previous: Arc<Snapshot>, target: u32) -> bool {
             return false;
         }
         EmptyClipboard();
-        for format in offered {
-            SetClipboardData(format, std::ptr::null_mut());
+        for (format, data) in offered {
+            match data {
+                Some(data) => {
+                    set_bytes(format, &data);
+                }
+                None => {
+                    SetClipboardData(format, std::ptr::null_mut());
+                }
+            }
         }
         exclude_from_history();
         CloseClipboard();
