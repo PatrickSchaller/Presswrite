@@ -17,6 +17,7 @@
 
 use super::caret::{self, Reading};
 use super::{AppEvent, MAIN_WINDOW, post, util::wide};
+use presswrite::format;
 use presswrite::text::fit;
 use std::ffi::c_void;
 use std::sync::atomic::Ordering;
@@ -249,8 +250,8 @@ fn insert(
 /// A paste waiting to put your clipboard back.
 struct Pending {
     id: u64,
-    /// The text, as the clipboard stores it (UTF-16, ending in 0).
-    text: Vec<u8>,
+    /// The text in each clipboard format it's offered in.
+    formats: Vec<(u32, Vec<u8>)>,
     previous: Arc<Snapshot>,
     /// The app the text was pasted into.
     target: u32,
@@ -289,11 +290,12 @@ fn pending() -> MutexGuard<'static, Option<Pending>> {
 /// Puts `text` on the clipboard as a promise: Windows asks for the text
 /// (`render`) only when an app reads it.
 fn promise(id: u64, text: &str, previous: Arc<Snapshot>, target: u32) -> bool {
-    let bytes: Vec<u8> = wide(text).iter().flat_map(|c| c.to_le_bytes()).collect();
+    let formats = clipboard_formats(text);
+    let offered: Vec<u32> = formats.iter().map(|(format, _)| *format).collect();
     // In place before the clipboard changes, since an app may read it at once.
     *pending() = Some(Pending {
         id,
-        text: bytes,
+        formats,
         previous,
         target,
         since: Instant::now(),
@@ -306,7 +308,9 @@ fn promise(id: u64, text: &str, previous: Arc<Snapshot>, target: u32) -> bool {
             return false;
         }
         EmptyClipboard();
-        SetClipboardData(CF_UNICODETEXT as u32, std::ptr::null_mut());
+        for format in offered {
+            SetClipboardData(format, std::ptr::null_mut());
+        }
         exclude_from_history();
         CloseClipboard();
         let sequence = GetClipboardSequenceNumber();
@@ -321,15 +325,15 @@ fn promise(id: u64, text: &str, previous: Arc<Snapshot>, target: u32) -> bool {
 /// The main window's WM_RENDERFORMAT: an app is reading the promised text.
 /// The reader has the clipboard open, so this only hands the text over.
 pub fn render(format: u32) {
-    if format != CF_UNICODETEXT as u32 {
-        return;
-    }
     let mut pending = pending();
     let Some(pending) = pending.as_mut() else {
         return;
     };
+    let Some((_, data)) = pending.formats.iter().find(|(offered, _)| *offered == format) else {
+        return;
+    };
     unsafe {
-        set_bytes(format, &pending.text);
+        set_bytes(format, data);
         let window = GetOpenClipboardWindow();
         let mut reader = 0;
         if !window.is_null() {
@@ -409,7 +413,9 @@ fn types_into(target: &Target, text: &str) -> bool {
     ];
     let app = target.app_name().to_lowercase();
     let class = class_name(target.window as HWND);
+    // A typed line break is Enter, which sends the message in a chat app.
     text.chars().count() <= 1000
+        && !text.contains('\n')
         && !REMOTE.contains(&app.as_str())
         && !TERMINALS.iter().any(|t| class.eq_ignore_ascii_case(t))
 }
@@ -681,16 +687,36 @@ fn in_memory(format: u32) -> bool {
     )
 }
 
+/// The text as the clipboard holds it: Unicode text, and HTML too when it
+/// has a list, so Outlook, Teams and browsers paste real bullets.
+fn clipboard_formats(text: &str) -> Vec<(u32, Vec<u8>)> {
+    // Windows text ends its lines with \r\n; some apps show a lone \n as nothing.
+    let windows_text = text.replace('\n', "\r\n");
+    let mut formats = vec![(
+        CF_UNICODETEXT as u32,
+        wide(&windows_text).iter().flat_map(|c| c.to_le_bytes()).collect(),
+    )];
+    if let Some(fragment) = format::html(text) {
+        let html = unsafe { RegisterClipboardFormatW(wide("HTML Format").as_ptr()) };
+        let mut bytes = format::clipboard_html(&fragment).into_bytes();
+        bytes.push(0);
+        formats.push((html, bytes));
+    }
+    formats
+}
+
 /// Writes text and asks Windows to keep it out of clipboard history and
 /// cloud sync, so dictations don't pile up in Win+V.
 pub fn write_clipboard_text(text: &str) -> bool {
-    let bytes: Vec<u8> = wide(text).iter().flat_map(|c| c.to_le_bytes()).collect();
+    let formats = clipboard_formats(text);
     unsafe {
         if !open_clipboard() {
             return false;
         }
         EmptyClipboard();
-        let ok = set_bytes(CF_UNICODETEXT as u32, &bytes);
+        let ok = formats
+            .iter()
+            .all(|(format, data)| set_bytes(*format, data));
         if ok {
             exclude_from_history();
         }

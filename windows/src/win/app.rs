@@ -15,6 +15,7 @@ use super::util::{
 use super::{AppEvent, EVENTS, MAIN_WINDOW, WM_APP_EVENT, hook};
 use presswrite::config::{Config, TEMPLATE, VAD_MODEL, set_value};
 use presswrite::engine::{self, Engine, MAX_SECONDS, Settings, Transcript};
+use presswrite::format;
 use presswrite::gesture::{Action, Gesture, Source};
 use presswrite::shortcut::{MouseShortcut, Shortcut};
 use presswrite::spelling;
@@ -709,6 +710,11 @@ impl App {
                 } else if self.config.screen_spelling && take.screen.get().is_none() {
                     log("The screen wasn't read in time to check spellings");
                 }
+                let text = if self.config.formatting {
+                    format::apply(&text)
+                } else {
+                    text
+                };
                 insert::deliver(
                     id,
                     text.clone(),
@@ -1032,6 +1038,11 @@ impl App {
                 key: "smart_spacing",
                 label: "Smart spacing",
                 on: config.smart_spacing,
+            },
+            Row::Switch {
+                key: "formatting",
+                label: "Format greetings and lists",
+                on: config.formatting,
             },
             Row::Links(&[
                 (settings::Action::SettingsFile, "Settings file"),

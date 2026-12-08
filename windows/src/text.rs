@@ -24,7 +24,7 @@ pub fn fit(text: &str, context: Option<&Context>, trailing_space: bool) -> Strin
         return with_trailing_space(text, trailing_space);
     };
     let mut out = String::new();
-    if needs_space_before(&context.before) {
+    if needs_space_before(&context.before) && !text.starts_with('\n') {
         out.push(' ');
     }
     if continues_sentence(&context.before) {
@@ -52,16 +52,25 @@ pub fn fit(text: &str, context: Option<&Context>, trailing_space: bool) -> Strin
 }
 
 fn with_trailing_space(text: &str, trailing_space: bool) -> String {
-    if trailing_space {
+    // A dictation that ends with a line break is where the next one starts.
+    if trailing_space && !text.ends_with('\n') {
         format!("{text} ")
     } else {
         text.to_string()
     }
 }
 
+/// The text before the cursor without characters you can't see at its end,
+/// like a zero-width space an editor keeps in an empty message.
+// ponytail: unconfirmed that new Outlook's stray space comes from one of
+// these; if it still adds one, log the last char of `before` to find out.
+fn visible(before: &str) -> &str {
+    before.trim_end_matches(['\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}', '\u{FEFF}', '\u{FFFC}'])
+}
+
 /// The text before the cursor ends in something a new word shouldn't touch.
 fn needs_space_before(before: &str) -> bool {
-    let mut reversed = before.chars().rev();
+    let mut reversed = visible(before).chars().rev();
     let Some(last) = reversed.next() else {
         return false; // Start of the field.
     };
@@ -77,7 +86,7 @@ fn needs_space_before(before: &str) -> bool {
 
 /// The text before the cursor is partway through a sentence.
 fn continues_sentence(before: &str) -> bool {
-    before
+    visible(before)
         .trim_end_matches([' ', '\t'])
         .chars()
         .last()
@@ -187,6 +196,12 @@ mod tests {
             "See you soon."
         );
         assert_eq!(fit("Next.", Some(&around("Line one\n", "")), false), "Next.");
+        // An empty message that holds only an invisible character is empty.
+        assert_eq!(fit("Hey Caden,", Some(&around("\u{200B}", "")), false), "Hey Caden,");
+        assert_eq!(fit("Hey Caden,", Some(&around("\u{FFFC}", "")), false), "Hey Caden,");
+        // A dictation that starts or ends with a break needs no space there.
+        assert_eq!(fit("\n\nNext.", Some(&around("Done.", "")), false), "\n\nNext.");
+        assert_eq!(fit("Thanks,\n", Some(&around("", "")), true), "Thanks,\n");
     }
 
     #[test]
