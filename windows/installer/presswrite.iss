@@ -1,7 +1,8 @@
 ; Presswrite's installer, built with Inno Setup 6 (https://jrsoftware.org/isinfo.php).
 ; It installs for the current user only, so it needs no administrator rights,
 ; and downloads the speech model during setup. CI builds it from the app folder
-; that scripts\build.ps1 makes:
+; that scripts\build.ps1 makes, after scripts\get-model.ps1 has put
+; silero_vad_v4.onnx in app\models:
 ;
 ;   ISCC.exe /DVersion=0.1.0 installer\presswrite.iss
 ;
@@ -44,6 +45,9 @@ Name: startup; Description: "Start Presswrite when I sign in"
 Source: "..\app\presswrite.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\app\presswrite-transcribe.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\app\DirectML.dll"; DestDir: "{app}"; Flags: ignoreversion
+; Silero voice detection (2 MB, MIT), checksummed by get-model.ps1. Bundled
+; rather than downloaded: some networks refuse raw.githubusercontent.com (#11).
+Source: "..\app\models\silero_vad_v4.onnx"; DestDir: "{app}\models"; Flags: ignoreversion
 Source: "..\app\*.pdb"; DestDir: "{app}"; Flags: ignoreversion
 ; Natural cleanup: the helper, llama.cpp's DLLs and the C++ runtime they need.
 Source: "..\app\cleanup\*"; DestDir: "{app}\cleanup"; Flags: ignoreversion
@@ -71,7 +75,8 @@ var
   DownloadPage: TDownloadWizardPage;
   Names: array of String;
 
-{ The same files and SHA-256 checksums as scripts\get-model.ps1. }
+{ The same files and SHA-256 checksums as scripts\get-model.ps1, except
+  silero_vad_v4.onnx, which is in [Files]. }
 procedure Want(Url, Name, Sha256: String);
 var
   Count: Integer;
@@ -101,7 +106,6 @@ begin
   Want(Parakeet + 'decoder_joint-model.int8.onnx', ModelFolder + 'decoder_joint-model.int8.onnx', 'a449f49acd68979d418651dd2dcb737cc0f1bf0225e009e29ee326354edbf7d3');
   Want(Parakeet + 'nemo128.onnx', ModelFolder + 'nemo128.onnx', 'a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f');
   Want(Parakeet + 'vocab.txt', ModelFolder + 'vocab.txt', 'ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d');
-  Want('https://raw.githubusercontent.com/snakers4/silero-vad/v4.0/files/silero_vad.onnx', 'silero_vad_v4.onnx', 'a35ebf52fd3ce5f1469b2a36158dba761bc47b973ea3382b3186ca15b1f5af28');
   { Natural cleanup (natural_cleanup in the settings): the model the Mac app bundles. }
   Want('https://github.com/PatrickSchaller/Presswrite/releases/download/models-v1/openwhispr-cleanup-0.8b-v1-Q8_0.gguf', 'openwhispr-cleanup-0.8b-v1-Q8_0.gguf', '6a243402b9b85258f8e3f0dfcd93fd3b13120950d08e7197f7191c24484ed7bf');
   if GetArrayLength(Names) = 0 then
