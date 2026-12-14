@@ -262,7 +262,12 @@ pub fn practiced(heard: &str, line: &Line) -> Option<(String, String)> {
             j += 1;
         }
     }
-    pair(&heard[from..to.max(from)], &term)
+    let span = &heard[from..to.max(from)];
+    // The term heard right, next to a slip like "task" for "ask".
+    if h[from..from + span.len()].windows(t.len()).any(|w| w == t.as_slice()) {
+        return None;
+    }
+    pair(span, &term)
 }
 
 /// Byte ranges of the runs of letters and digits in `text`.
