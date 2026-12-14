@@ -139,8 +139,12 @@ pub fn learned(inserted: &str, edited: &str) -> Option<(String, String)> {
         .zip(b[same_start..].iter().rev())
         .take_while(|(x, y)| x == y)
         .count();
-    let old = &a[same_start..a.len() - same_end];
-    let new = &b[same_start..b.len() - same_end];
+    pair(&a[same_start..a.len() - same_end], &b[same_start..b.len() - same_end])
+}
+
+/// "heard -> correct" for one to three words heard as a name or term that
+/// sounds like them; `None` for ordinary words or a different word.
+fn pair(old: &[&str], new: &[&str]) -> Option<(String, String)> {
     if !(1..=3).contains(&old.len()) || !(1..=3).contains(&new.len()) {
         return None;
     }
@@ -166,6 +170,99 @@ pub fn learned(inserted: &str, edited: &str) -> Option<(String, String)> {
     let close = sound(&heard) == sound(&correct)
         || levenshtein(&h, &c) * 2 <= h.chars().count().max(c.chars().count());
     close.then_some((heard, correct))
+}
+
+/// A sentence to read aloud while practicing, and the term in it.
+pub struct Line {
+    pub sentence: String,
+    pub term: String,
+}
+
+/// Everyday sentences to say a term in, at the start and in the middle.
+const TEMPLATES: [&str; 6] = [
+    "Can you ask {} about it before Friday?",
+    "{} came up twice in the meeting today.",
+    "I'll send the {} notes this afternoon.",
+    "Let's put {} on the agenda for next week.",
+    "We talked about {} again on the call.",
+    "Thanks for the update on {} this morning.",
+];
+
+/// Practice sentences for the terms a fix could teach (names and terms with
+/// capitals or digits, three words at most): each term twice, in two
+/// different sentences, the second round after the first.
+// ponytail: the first 15 terms only, 30 sentences; let you pick which terms
+// if a long vocabulary makes that too few.
+pub fn script(terms: &[&str]) -> Vec<Line> {
+    let terms: Vec<&str> = terms
+        .iter()
+        .copied()
+        .filter(|t| t.chars().any(|c| c.is_uppercase() || c.is_numeric()))
+        .filter(|t| t.split_whitespace().count() <= 3)
+        .take(15)
+        .collect();
+    (0..2)
+        .flat_map(|round| {
+            terms.iter().enumerate().map(move |(i, term)| Line {
+                sentence: TEMPLATES[(i + round * 3) % TEMPLATES.len()].replace("{}", term),
+                term: term.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// What you were heard saying for the term in a practice line, as a
+/// "heard -> correct" pair to learn, or `None` if it was heard right or
+/// doesn't sound like the term. Only the words where the term was are
+/// compared, so a slip elsewhere in the sentence teaches nothing.
+pub fn practiced(heard: &str, line: &Line) -> Option<(String, String)> {
+    let key = |word: &&str| {
+        word.trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+    };
+    let heard: Vec<&str> = heard.split_whitespace().collect();
+    let said: Vec<&str> = line.sentence.split_whitespace().collect();
+    let term: Vec<&str> = line.term.split_whitespace().collect();
+    let (h, s, t): (Vec<String>, Vec<String>, Vec<String>) = (
+        heard.iter().map(key).collect(),
+        said.iter().map(key).collect(),
+        term.iter().map(key).collect(),
+    );
+    let start = s.windows(t.len()).position(|w| w == t.as_slice())?;
+    let end = start + t.len();
+
+    // Longest common subsequence of the words, to line the sentence up with
+    // what was heard around the term.
+    let mut lcs = vec![vec![0usize; s.len() + 1]; h.len() + 1];
+    for i in (0..h.len()).rev() {
+        for j in (0..s.len()).rev() {
+            lcs[i][j] = if h[i] == s[j] {
+                lcs[i + 1][j + 1] + 1
+            } else {
+                lcs[i + 1][j].max(lcs[i][j + 1])
+            };
+        }
+    }
+    // The heard words between the last sentence word matched before the
+    // term and the first one matched after it.
+    let (mut from, mut to) = (0, h.len());
+    let (mut i, mut j) = (0, 0);
+    while i < h.len() && j < s.len() {
+        if h[i] == s[j] {
+            if j < start {
+                from = i + 1;
+            } else if j >= end && to == h.len() {
+                to = i;
+            }
+            i += 1;
+            j += 1;
+        } else if lcs[i + 1][j] >= lcs[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    pair(&heard[from..to.max(from)], &term)
 }
 
 /// Byte ranges of the runs of letters and digits in `text`.
@@ -324,5 +421,44 @@ mod tests {
             None
         );
         assert_eq!(learned("Same text.", "Same text."), None);
+    }
+
+    #[test]
+    fn scripts_each_learnable_term_twice() {
+        let lines = script(&["TraceGains", "pull request", "Priya", "a b c d E"]);
+        let said: Vec<&str> = lines.iter().map(|l| l.sentence.as_str()).collect();
+        assert_eq!(
+            said,
+            [
+                "Can you ask TraceGains about it before Friday?",
+                "Priya came up twice in the meeting today.",
+                "Let's put TraceGains on the agenda for next week.",
+                "We talked about Priya again on the call.",
+            ]
+        );
+    }
+
+    #[test]
+    fn learns_only_how_the_term_was_heard() {
+        let line = |sentence: &str, term: &str| Line {
+            sentence: sentence.into(),
+            term: term.into(),
+        };
+        let pair = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+        let ask = line("Can you ask Priya about it before Friday?", "Priya");
+        assert_eq!(practiced("Can you ask pre a about it before Friday?", &ask), pair("pre a", "Priya"));
+        assert_eq!(practiced("Can you ask Priya about it before Friday.", &ask), None);
+        // A slip in the rest of the sentence isn't the term.
+        assert_eq!(practiced("Can you task Priya about it before fried day?", &ask), None);
+        let start = line("Claude came up twice in the meeting today.", "Claude");
+        assert_eq!(practiced("Clawed came up twice in the meeting today.", &start), pair("Clawed", "Claude"));
+        let end = line("I'll send the TraceGains notes this afternoon.", "TraceGains");
+        assert_eq!(practiced("I'll send the Trace Gains notes this afternoon.", &end), pair("Trace Gains", "TraceGains"));
+        // Only the term's words, never "Whisper" on its own.
+        let two = line("We talked about Wispr Flow again on the call.", "Wispr Flow");
+        assert_eq!(practiced("We talked about Whisper Flow again on the call.", &two), pair("Whisper Flow", "Wispr Flow"));
+        // Something else entirely, or nothing, teaches nothing.
+        assert_eq!(practiced("We talked about the budget again on the call.", &two), None);
+        assert_eq!(practiced("", &two), None);
     }
 }

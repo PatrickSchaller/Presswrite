@@ -52,6 +52,7 @@ pub enum Action {
     Microphone,
     SettingsFile,
     Learned,
+    Teach,
     Log,
 }
 
@@ -270,7 +271,7 @@ impl Panel {
 
     /// In the corner of the screen nearest the pointer, which is by the tray
     /// icon wherever the taskbar is.
-    // ponytail: no scrolling; at 150% scaling the panel needs about 920
+    // ponytail: no scrolling; at 150% scaling the panel needs about 975
     // pixels of height, which fits a 1080p screen with the taskbar.
     fn place(&self) {
         let Some((scale, content)) = STATE.with_borrow(|state| {

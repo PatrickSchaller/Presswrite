@@ -60,6 +60,7 @@ const OPEN_LOG: usize = 6;
 const KEYBOARD_SHORTCUT: usize = 7;
 const MOUSE_SHORTCUT: usize = 8;
 const SETTINGS: usize = 9;
+const TEACH: usize = 10;
 /// The microphone menu: this is "Windows default", and the devices follow.
 const MICROPHONE: usize = 100;
 
@@ -68,6 +69,15 @@ enum Phase {
     Listening,
     Transcribing,
     Inserting,
+}
+
+/// Reading sentences aloud so Presswrite learns how it hears your names and
+/// terms (`spelling::script`). The shortcut works as usual, but what you say
+/// is compared with the sentence instead of going in anywhere.
+struct Practice {
+    lines: Vec<spelling::Line>,
+    next: usize,
+    learned: usize,
 }
 
 struct Take {
@@ -113,6 +123,7 @@ struct App {
     /// When a lone-modifier shortcut went down, until `HOLD_DELAY_MS` passes.
     pending: Option<f64>,
     take: Option<Take>,
+    practice: Option<Practice>,
     next_id: u64,
     level: Level,
     overlay: Overlay,
@@ -284,6 +295,7 @@ pub fn run() {
         gesture: Gesture::default(),
         pending: None,
         take: None,
+        practice: None,
         next_id: 1,
         level: Arc::new(AtomicU32::new(0)),
         overlay: Overlay::create(instance),
@@ -435,7 +447,7 @@ impl App {
                     log("The shortcut key was used for typing · discarded");
                     self.gesture.reset();
                     self.end_take(true);
-                    self.overlay.hide();
+                    self.idle("", 0);
                 }
             }
             AppEvent::CancelPressed => {
@@ -451,7 +463,9 @@ impl App {
                 if self.take.is_some() {
                     log("Cancelled with Escape");
                     self.end_take(true);
-                    self.overlay.flash("Cancelled", 1500);
+                    self.idle("Cancelled", 1500);
+                } else if self.practice.is_some() {
+                    self.stop_practice();
                 }
             }
             AppEvent::MaskMenuKey => insert::send_menu_mask(),
@@ -487,6 +501,7 @@ impl App {
                     .take
                     .as_ref()
                     .is_some_and(|t| t.id == id && t.phase != Phase::Inserting)
+                    && self.practice.is_none()
                 {
                     self.overlay.preview(&text);
                 }
@@ -503,8 +518,7 @@ impl App {
                     log("The microphone stopped");
                     self.gesture.reset();
                     self.end_take(true);
-                    self.overlay
-                        .flash("The microphone stopped · try again", 2800);
+                    self.idle("The microphone stopped · try again", 2800);
                 }
             }
             AppEvent::Delivered { id, message, at } => {
@@ -526,7 +540,7 @@ impl App {
                 Ok(true) => {
                     log("Learned a spelling from a fix");
                     self.vocabulary = vocabulary(&self.config);
-                    if self.take.is_none() {
+                    if self.take.is_none() && self.practice.is_none() {
                         self.overlay
                             .flash(&format!("Learned · {heard} → {correct}"), 2500);
                     }
@@ -575,7 +589,7 @@ impl App {
                 // A lone quick tap. Throw the audio away.
                 log("Quick tap · discarded");
                 self.end_take(true);
-                self.overlay.hide();
+                self.idle("", 0);
             }
             Action::KeepListening => {
                 self.overlay
@@ -638,6 +652,8 @@ impl App {
                 unsafe { SetTimer(self.window, TIMER_LIMIT, (MAX_SECONDS * 1000) as u32, None) };
                 let label = if matches!(self.model, Model::Loading) {
                     "Listening · model still loading"
+                } else if self.practice.is_some() {
+                    "Listening · read the sentence aloud"
                 } else {
                     "Listening"
                 };
@@ -647,7 +663,7 @@ impl App {
             Err(error) => {
                 log(&format!("Couldn’t start listening: {error}"));
                 cancel.store(true, Ordering::Relaxed);
-                self.overlay.flash(&error, 4000);
+                self.idle(&error, 4000);
             }
         }
     }
@@ -691,6 +707,11 @@ impl App {
                 if t.polished { " · cleaned up" } else { "" }
             )),
             Err(error) => log(&format!("Transcription failed: {error}")),
+        }
+        if self.practice.is_some() {
+            self.end_take(false);
+            self.practiced(result.map(|t| t.text));
+            return;
         }
         match result {
             Ok(transcript) if transcript.text.is_empty() => {
@@ -742,9 +763,124 @@ impl App {
         {
             take.cancel.store(true, Ordering::Relaxed);
         }
-        hook::arm_cancel(false);
+        // While practicing, Escape between sentences stops practice.
+        hook::arm_cancel(self.practice.is_some());
         unsafe { KillTimer(self.window, TIMER_LIMIT) };
         self.refresh_tray();
+    }
+
+    /// After a take that put nothing in: the practice sentence again with
+    /// `note` above it, or `note` for a moment (nothing for an empty one).
+    fn idle(&mut self, note: &str, milliseconds: u32) {
+        if self.practice.is_some() {
+            self.show_practice(if note.is_empty() { None } else { Some(note) });
+        } else if note.is_empty() {
+            self.overlay.hide();
+        } else {
+            self.overlay.flash(note, milliseconds);
+        }
+    }
+
+    /// Starts reading practice sentences for the names and terms in your
+    /// vocabulary, or stops it.
+    fn teach(&mut self) {
+        if self.practice.is_some() {
+            self.stop_practice();
+            return;
+        }
+        if !matches!(self.model, Model::Ready) {
+            self.overlay
+                .flash("The speech model isn’t ready yet · try again in a moment", 3000);
+            return;
+        }
+        let vocabulary = self.vocabulary.clone();
+        let terms: Vec<&str> = vocabulary.prompt.split(", ").collect();
+        let lines = spelling::script(&terms);
+        if lines.is_empty() {
+            self.overlay.flash(
+                "Add names and terms under vocabulary in the settings file first",
+                4000,
+            );
+            return;
+        }
+        if self.panel.take().is_some() {
+            self.panel_closed = Some(Instant::now());
+        }
+        self.end_take(true);
+        self.gesture.reset();
+        log(&format!("Practice started · {} sentences", lines.len()));
+        self.practice = Some(Practice {
+            lines,
+            next: 0,
+            learned: 0,
+        });
+        hook::arm_cancel(true);
+        self.show_practice(None);
+    }
+
+    /// The next sentence to read, with `note` (or how to start) above it.
+    fn show_practice(&self, note: Option<&str>) {
+        let Some(practice) = &self.practice else {
+            return;
+        };
+        let count = format!("{} of {}", practice.next + 1, practice.lines.len());
+        let status = match note {
+            Some(note) => format!("{note} · {count}"),
+            None => format!("Hold {} and read this · {count} · Esc stops", self.hold_hint()),
+        };
+        self.overlay.show(&status, None);
+        self.overlay.preview(&practice.lines[practice.next].sentence);
+    }
+
+    /// Compares what you said with the sentence and learns how you were heard.
+    /// The text itself is never logged.
+    fn practiced(&mut self, result: Result<String, String>) {
+        let Some(practice) = self.practice.as_mut() else {
+            return;
+        };
+        let text = match result {
+            Ok(text) if text.is_empty() => return self.show_practice(Some("No speech heard · try again")),
+            Ok(text) => text,
+            Err(error) => return self.show_practice(Some(&error)),
+        };
+        let line = &practice.lines[practice.next];
+        practice.next += 1;
+        let note = match spelling::practiced(&text, line) {
+            Some((heard, correct)) => match learn(&heard, &correct) {
+                Ok(_) => {
+                    log("Practice: learned a spelling");
+                    practice.learned += 1;
+                    format!("Learned {heard} → {correct}")
+                }
+                Err(error) => {
+                    log(&format!("Couldn’t save a learned spelling: {error}"));
+                    "Couldn’t save that one".into()
+                }
+            },
+            None => "Next one".into(),
+        };
+        let (next, total, learned) = (practice.next, practice.lines.len(), practice.learned);
+        self.vocabulary = vocabulary(&self.config);
+        if next < total {
+            self.show_practice(Some(&note));
+        } else {
+            self.practice = None;
+            hook::arm_cancel(false);
+            log(&format!("Practice done · learned {learned}"));
+            self.overlay.flash(
+                &format!("Done · learned {learned} · see Learned spellings in Settings"),
+                5000,
+            );
+        }
+    }
+
+    fn stop_practice(&mut self) {
+        if let Some(practice) = self.practice.take() {
+            log(&format!("Practice stopped · learned {}", practice.learned));
+            hook::arm_cancel(false);
+            self.overlay
+                .flash(&format!("Practice stopped · learned {}", practice.learned), 2500);
+        }
     }
 
     fn load_model(&mut self) {
@@ -816,6 +952,15 @@ impl App {
             ),
             Item::Command(KEYBOARD_SHORTCUT, "Keyboard Shortcut…".into(), true),
             Item::Command(MOUSE_SHORTCUT, "Mouse Shortcut…".into(), true),
+            Item::Command(
+                TEACH,
+                if self.practice.is_some() {
+                    "Stop Teaching".into()
+                } else {
+                    "Teach My Words…".into()
+                },
+                true,
+            ),
             Item::Submenu("Microphone".into(), microphones),
             Item::Separator,
             Item::Command(OPEN_SETTINGS, "Open Settings File…".into(), true),
@@ -878,6 +1023,7 @@ impl App {
             OPEN_LOG => open(Some("notepad.exe"), &log_path()),
             KEYBOARD_SHORTCUT => self.pick(Kind::Keyboard),
             MOUSE_SHORTCUT => self.pick(Kind::Mouse),
+            TEACH => self.teach(),
             MICROPHONE => return self.save_setting("microphone", ""),
             _ if command > MICROPHONE => {
                 if let Some(name) = self.microphones.get(command - MICROPHONE - 1).cloned() {
@@ -1022,6 +1168,11 @@ impl App {
                 label: "Learn from my fixes",
                 on: config.learn_fixes,
             },
+            Row::Link {
+                action: settings::Action::Teach,
+                label: "Teach my words",
+                value: "Read aloud".into(),
+            },
             Row::Section("Putting text in"),
             Row::Choice {
                 key: "insert",
@@ -1084,6 +1235,7 @@ impl App {
                 open(Some("notepad.exe"), &path);
             }
             Pick::Do(settings::Action::Log) => open(Some("notepad.exe"), &log_path()),
+            Pick::Do(settings::Action::Teach) => self.teach(),
         }
         None
     }
@@ -1102,6 +1254,7 @@ impl App {
             picker.bring_to_front();
             return;
         }
+        self.stop_practice();
         self.end_take(true);
         self.overlay.hide();
         self.gesture.reset();

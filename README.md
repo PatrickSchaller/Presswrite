@@ -61,6 +61,7 @@ A few examples:
 - **Think out loud.** For longer notes, double-tap and talk for as long as you like (up to three minutes). Pause whenever you want, then tap to finish.
 - **Change your mind.** Halfway through and it's going wrong? Press Escape and nothing is typed.
 - **Teach it your words.** If it keeps hearing a name or term wrong, add a fix like `SAS -> SaaS` or `clawed -> Claude`: under `vocabulary` in Settings on Windows, or in **Work Vocabulary…** on the Mac.
+- **Let it hear your words** (Windows). List your names and terms under `vocabulary`, then choose **Teach My Words…** in the tray menu or **Teach my words** in Settings. Hold the shortcut and read each sentence aloud; when a term is heard wrong, Presswrite learns the fix. Press Escape to stop.
 - **Use your mouse.** On Windows, pick **Mouse Shortcut…** in the tray menu and click a side button. Now that button dictates too.
 
 ## Make it yours
